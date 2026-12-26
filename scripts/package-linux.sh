@@ -91,13 +91,13 @@ Section: utils
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
-Maintainer: PawCursor <https://github.com/Mars-Sea/cat-cursor>
+Maintainer: PawCursor <https://github.com/Mars-Sea/PawCursor>
 Depends: libc6, libx11-6
 Recommends: xdg-utils, pulseaudio-utils | pipewire-bin, xclip | xsel
-Homepage: https://github.com/Mars-Sea/cat-cursor
+Homepage: https://github.com/Mars-Sea/PawCursor
 Description: Living desktop pet companion that replaces your mouse arrow
  PawCursor follows your pointer, reacts to clicks, drags, scroll, shake,
- and system volume changes, and supports custom skeleton and sprite-sheet
+ and system volume changes, and supports custom procedural skeletal
  pet packs. Full desktop overlay features require an X11 / Xorg session.
 EOF
 chmod 0644 "$DEB_STAGE/DEBIAN/control"
