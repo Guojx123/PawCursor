@@ -18,7 +18,6 @@ import { SEED_PETS } from '../data/seedPets';
 import { SKILL_PROMPT } from '../data/skillPrompt';
 import {
   buildPetZip,
-  bytesToBase64,
   encodeTomlShareLink,
   sanitizeSlug,
   triggerBlobDownload,
@@ -27,7 +26,7 @@ import {
 import type { WasmPetEngine } from '../engine/wasmEngine';
 import { COPY, type Lang } from '../i18n/translations';
 import { publishMarketplacePet } from '../services/marketplace';
-import type { MarketplacePet, PetKind, PetValidationResult } from '../types/pet';
+import type { MarketplacePet, PetValidationResult } from '../types/pet';
 
 interface Props {
   open: boolean;
@@ -42,20 +41,6 @@ interface Props {
 const DEFAULT_TEMPLATE =
   SEED_PETS.find((p) => p.id === 'meadow-fox')?.tomlText || SEED_PETS[0]?.tomlText || '';
 
-const DEFAULT_SHEET_JSON = JSON.stringify(
-  {
-    id: 'my-sprite-pet',
-    displayName: '我的精灵宠物',
-    author: 'Community',
-    spritesheetPath: 'spritesheet.png',
-    voice: 'HEY!',
-    scale: 1.0,
-    nest: { style: 'cloud', badge: 'star' },
-  },
-  null,
-  2,
-);
-
 export function CreatorStudioSection({
   open,
   lang,
@@ -67,17 +52,12 @@ export function CreatorStudioSection({
 }: Props) {
   const t = COPY[lang].publish;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const sheetImgInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [tab, setTab] = useState<PetKind>('rig');
   const [showCode, setShowCode] = useState(false);
   const [slug, setSlug] = useState('meadow-fox');
   const [author, setAuthor] = useState('');
   const [description, setDescription] = useState('');
   const [tomlText, setTomlText] = useState(DEFAULT_TEMPLATE);
-  const [sheetJson, setSheetJson] = useState(DEFAULT_SHEET_JSON);
-  const [sheetFilename, setSheetFilename] = useState('spritesheet.png');
-  const [sheetBytes, setSheetBytes] = useState<Uint8Array | null>(null);
 
   const [validation, setValidation] = useState<PetValidationResult | null>(null);
   const [previewBody, setPreviewBody] = useState<string | null>(null);
@@ -99,33 +79,11 @@ export function CreatorStudioSection({
   const runValidation = useCallback(() => {
     if (!engine) return null;
     const cleanId = sanitizeSlug(slug || 'custom-pet');
-    if (tab === 'rig') {
-      const res = engine.validateToml(cleanId, tomlText, true);
-      setValidation(res);
-      if (res.ok) {
-        setPreviewBody(engine.renderTomlPreview(tomlText, 3, 240));
-        setPreviewNest(engine.renderTomlPreview(tomlText, 2, 240));
-        if (!author && res.author) setAuthor(res.author);
-        if (!description && res.description) setDescription(res.description);
-      } else {
-        setPreviewBody(null);
-        setPreviewNest(null);
-      }
-      return res;
-    }
-
-    if (!sheetBytes) {
-      const errRes: PetValidationResult = { ok: false, error: t.noImg };
-      setValidation(errRes);
-      setPreviewBody(null);
-      setPreviewNest(null);
-      return errRes;
-    }
-    const res = engine.validateSheet(cleanId, sheetJson, sheetBytes, true);
+    const res = engine.validateToml(cleanId, tomlText, true);
     setValidation(res);
     if (res.ok) {
-      setPreviewBody(engine.renderSheetPreview(sheetJson, sheetBytes, 1, 240));
-      setPreviewNest(engine.renderSheetPreview(sheetJson, sheetBytes, 2, 240));
+      setPreviewBody(engine.renderTomlPreview(tomlText, 3, 240));
+      setPreviewNest(engine.renderTomlPreview(tomlText, 2, 240));
       if (!author && res.author) setAuthor(res.author);
       if (!description && res.description) setDescription(res.description);
     } else {
@@ -133,13 +91,13 @@ export function CreatorStudioSection({
       setPreviewNest(null);
     }
     return res;
-  }, [engine, slug, tab, tomlText, sheetJson, sheetBytes, author, description, t.noImg]);
+  }, [engine, slug, tomlText, author, description]);
 
   useEffect(() => {
     if (!open || !engine) return;
     const timer = window.setTimeout(() => runValidation(), 160);
     return () => window.clearTimeout(timer);
-  }, [open, engine, tab, slug, tomlText, sheetJson, sheetBytes, runValidation]);
+  }, [open, engine, slug, tomlText, runValidation]);
 
   if (!open) return null;
 
@@ -148,15 +106,7 @@ export function CreatorStudioSection({
     try {
       const unpacked = await unpackDroppedFiles(files);
       setSlug(unpacked.idHint);
-      if (unpacked.kind === 'rig' && unpacked.tomlText) {
-        setTab('rig');
-        setTomlText(unpacked.tomlText);
-      } else if (unpacked.kind === 'sheet' && unpacked.sheetJson && unpacked.sheetBytes) {
-        setTab('sheet');
-        setSheetJson(unpacked.sheetJson);
-        setSheetFilename(unpacked.sheetFilename || 'spritesheet.png');
-        setSheetBytes(unpacked.sheetBytes);
-      }
+      setTomlText(unpacked.tomlText);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'Unable to read files');
     }
@@ -170,16 +120,12 @@ export function CreatorStudioSection({
       name: res.name || cleanId,
       author: author.trim() || res.author || 'Community',
       description: description.trim() || res.description || '',
-      kind: tab,
-      voice: res.voice || (tab === 'sheet' ? 'HEY!' : 'MEOW!'),
+      kind: 'rig',
+      voice: res.voice || 'MEOW!',
       nestStyle: res.nestStyle || 'cushion',
       gait: res.gait || 'step',
       actionsCount: res.actions?.length || 0,
-      tomlText: tab === 'rig' ? tomlText : undefined,
-      sheetJson: tab === 'sheet' ? sheetJson : undefined,
-      sheetFilename: tab === 'sheet' ? sheetFilename : undefined,
-      sheetDataUrl:
-        tab === 'sheet' && sheetBytes ? `data:image/png;base64,${bytesToBase64(sheetBytes)}` : undefined,
+      tomlText,
       previewUrl: previewBody ?? undefined,
       likes: 0,
       downloads: 0,
@@ -215,15 +161,12 @@ export function CreatorStudioSection({
           name: res.name || cleanId,
           author: author.trim() || res.author || 'Community',
           description: description.trim() || res.description || '',
-          kind: tab,
-          voice: res.voice || (tab === 'sheet' ? 'HEY!' : 'MEOW!'),
+          kind: 'rig',
+          voice: res.voice || 'MEOW!',
           nestStyle: res.nestStyle || 'cushion',
           gait: res.gait || 'step',
           actionsCount: res.actions?.length || 0,
-          tomlText: tab === 'rig' ? tomlText : undefined,
-          sheetJson: tab === 'sheet' ? sheetJson : undefined,
-          sheetFilename: tab === 'sheet' ? sheetFilename : undefined,
-          sheetBytes: tab === 'sheet' ? sheetBytes ?? undefined : undefined,
+          tomlText,
           previewDataUrl: previewBody,
         },
         cloudEnabled,
@@ -304,7 +247,7 @@ export function CreatorStudioSection({
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".toml,.json,.png,.webp,.zip"
+              accept=".toml,.zip"
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) void handleFiles(e.target.files);
@@ -403,7 +346,7 @@ export function CreatorStudioSection({
 
           {errorText && <p className="type-sm text-[var(--danger)]">{errorText}</p>}
 
-          {/* Collapsible Source Editor / Sheet Picker */}
+          {/* Collapsible Source Editor */}
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
@@ -416,92 +359,28 @@ export function CreatorStudioSection({
               </button>
 
               {showCode && (
-                <div className="flex items-center gap-2 type-sm">
-                  <div className="inline-flex divide-x divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)]">
-                    <button
-                      type="button"
-                      onClick={() => setTab('rig')}
-                      className={`px-2.5 py-1 font-medium ${tab === 'rig' ? 'bg-[var(--text-primary)] text-white' : 'text-[var(--text-secondary)]'}`}
-                    >
-                      {t.tabRig}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTab('sheet')}
-                      className={`px-2.5 py-1 font-medium ${tab === 'sheet' ? 'bg-[var(--text-primary)] text-white' : 'text-[var(--text-secondary)]'}`}
-                    >
-                      {t.tabSheet}
-                    </button>
-                  </div>
-                  {tab === 'rig' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSlug('meadow-fox');
-                        setTomlText(DEFAULT_TEMPLATE);
-                      }}
-                      className="text-[var(--accent)] hover:text-[var(--accent-hover)]"
-                    >
-                      {t.loadTemplate}
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlug('meadow-fox');
+                    setTomlText(DEFAULT_TEMPLATE);
+                  }}
+                  className="type-sm text-[var(--accent)] hover:text-[var(--accent-hover)]"
+                >
+                  {t.loadTemplate}
+                </button>
               )}
             </div>
 
             {showCode && (
               <div className="mt-3 space-y-3">
-                {tab === 'rig' ? (
-                  <textarea
-                    value={tomlText}
-                    onChange={(e) => setTomlText(e.target.value)}
-                    spellCheck={false}
-                    rows={10}
-                    className="font-code w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-page)] p-3 text-[13px] leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                  />
-                ) : (
-                  <>
-                    <div className="flex items-center gap-3 type-sm">
-                      <button
-                        type="button"
-                        onClick={() => sheetImgInputRef.current?.click()}
-                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-page)] px-3 py-1.5 font-medium text-[var(--text-primary)]"
-                      >
-                        {t.pickSheetImg}
-                      </button>
-                      <span className="tabular-nums text-[var(--text-secondary)]">
-                        {sheetBytes ? `${sheetFilename} (${(sheetBytes.byteLength / 1024).toFixed(0)} KB)` : t.noImg}
-                      </span>
-                      <input
-                        ref={sheetImgInputRef}
-                        type="file"
-                        accept=".png,.webp,image/png,image/webp"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const f = e.target.files?.[0];
-                          if (!f) return;
-                          setSheetFilename(f.name);
-                          setSheetBytes(new Uint8Array(await f.arrayBuffer()));
-                          try {
-                            const parsed = JSON.parse(sheetJson) as Record<string, unknown>;
-                            parsed.spritesheetPath = f.name;
-                            setSheetJson(JSON.stringify(parsed, null, 2));
-                          } catch {
-                            // Keep user JSON
-                          }
-                          e.target.value = '';
-                        }}
-                      />
-                    </div>
-                    <textarea
-                      value={sheetJson}
-                      onChange={(e) => setSheetJson(e.target.value)}
-                      spellCheck={false}
-                      rows={8}
-                      className="font-code w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-page)] p-3 text-[13px] leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                    />
-                  </>
-                )}
+                <textarea
+                  value={tomlText}
+                  onChange={(e) => setTomlText(e.target.value)}
+                  spellCheck={false}
+                  rows={10}
+                  className="font-code w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-page)] p-3 text-[13px] leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
               </div>
             )}
           </div>
@@ -527,7 +406,7 @@ export function CreatorStudioSection({
                 <Download className="h-4 w-4" />
                 <span>{t.downloadZip}</span>
               </button>
-              {tab === 'rig' && validation?.ok && (
+              {validation?.ok && (
                 <button
                   type="button"
                   onClick={() => copyText('draftLink', encodeTomlShareLink(sanitizeSlug(slug), tomlText))}

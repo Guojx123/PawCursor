@@ -1,16 +1,15 @@
 //! WebAssembly bindings exposing the exact OS-independent Cat Cursor engine
-//! (`cat`, `figure`, `pet`, `pose`, `signals`, `sprite`, `volume`) to the browser.
+//! (`cat`, `figure`, `pet`, `pose`, `signals`, `volume`) to the browser.
 //!
 //! Uses a compact `extern "C"` ABI with zero-copy `Scene` uniform buffers
-//! (16,224 bytes each, matching `src/figure.wgsl` and WebGL2 `std140` byte-for-byte).
+//! (15,936 bytes each, matching `src/figure.wgsl` and WebGL2 `std140` byte-for-byte).
 
 use bytemuck::Zeroable;
 use cat_cursor::{
     cat::{Activity, Cat, Input},
-    figure::{Figure, GROUPS, MAX_PRIMS, MAX_STROKES, Prim, Stroke},
-    pet::{Cue, Effect, Gait, Look, NestBadge, NestStyle, Pet, Trigger, validate_id},
+    figure::{Figure, GROUPS, MAX_GROUPS, MAX_PRIMS, MAX_STROKES, Prim, Stroke},
+    pet::{Cue, Effect, Gait, NestBadge, NestStyle, Pet, Trigger, validate_id},
     signals::{Shake, ShakeDetector},
-    sprite::{Atlas, Player},
     volume::{Change, Volume},
 };
 use glam::{DVec2, Vec2, vec2};
@@ -28,15 +27,15 @@ pub struct Scene {
     pub ears: [f32; 4],
     pub bounds: [f32; 4],
     pub screen: [f32; 4],
-    pub sprite_from: [f32; 4],
-    pub sprite_to: [f32; 4],
     pub tints: [[f32; 4]; GROUPS],
     pub pads: [[f32; 4]; 4],
+    pub group_blend: [[f32; 4]; MAX_GROUPS],
+    pub group_crease: [[f32; 4]; MAX_GROUPS],
     pub prims: [Prim; MAX_PRIMS],
     pub strokes: [Stroke; MAX_STROKES],
 }
 
-const _: () = assert!(size_of::<Scene>() == 16224);
+const _: () = assert!(size_of::<Scene>() == 15936);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -52,10 +51,6 @@ pub struct FrameState {
     pub is_settled_in_nest: u32,
     pub activity: u32,
     pub posture: u32,
-    pub atlas_version: u32,
-    pub atlas_w: u32,
-    pub atlas_h: u32,
-    pub atlas_levels: u32,
     pub pad: u32,
 }
 
@@ -181,15 +176,15 @@ fn pack_scene(figure: &Figure, origin: Vec2, unit: f32, width_px: f32, height_px
     scene.line = [figure.line[0], figure.line[1], figure.line[2], figure.pads.len().min(4) as f32];
     scene.ears = [figure.ear_tips[0].x, figure.ear_tips[0].y, figure.ear_tips[1].x, figure.ear_tips[1].y];
     scene.bounds = figure.bounds();
-    let flags = [figure.tinted, figure.extras, figure.loose_ears, figure.sprite.is_some()];
+    let flags = [figure.tinted, figure.extras];
     let flags: u32 = flags.iter().enumerate().map(|(i, &on)| u32::from(on) << i).sum();
     scene.screen = [1.0 / width_px.max(1.0), 1.0 / height_px.max(1.0), figure.ball, flags as f32];
-    let sprite = figure.sprite.unwrap_or_default();
-    (scene.sprite_from, scene.sprite_to) = (sprite.from, sprite.to);
     scene.tints = figure.tints.map(|[r, g, b]| [r, g, b, 1.0]);
     for (to_pad, from_pad) in scene.pads.iter_mut().zip(&figure.pads) {
         *to_pad = *from_pad;
     }
+    scene.group_blend = figure.group_blend;
+    scene.group_crease = figure.group_crease;
     scene.prims[..prim_count].copy_from_slice(&figure.prims[..prim_count]);
     scene.strokes[..stroke_count].copy_from_slice(&figure.strokes[..stroke_count]);
     scene
@@ -235,6 +230,8 @@ struct ValidationResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    morphology: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     nest_style: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     nest_badge: Option<String>,
@@ -244,8 +241,6 @@ struct ValidationResult {
     parts_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     marks_count: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sheet_size: Option<[u32; 2]>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     actions: Vec<ActionMeta>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -297,10 +292,6 @@ fn nest_badge_name(badge: NestBadge) -> &'static str {
 }
 
 fn meta_from_pet(pet: &Pet) -> ValidationResult {
-    let (kind, parts_count, marks_count, sheet_size) = match &pet.look {
-        Look::Rig(rig) => ("rig", Some(rig.parts.len()), Some(rig.marks.len()), None),
-        Look::Sheet(atlas) => ("sheet", None, None, Some(atlas.size)),
-    };
     let actions = pet
         .manner
         .actions
@@ -320,13 +311,13 @@ fn meta_from_pet(pet: &Pet) -> ValidationResult {
         author: Some(pet.author.clone()),
         description: Some(pet.description.clone()),
         voice: Some(pet.manner.voice.clone()),
-        kind: Some(kind.into()),
+        kind: Some("rig".into()),
+        morphology: Some(pet.rig.morphology.name().into()),
         nest_style: Some(nest_style_name(pet.nest.style).into()),
         nest_badge: pet.nest.badge.map(|b| nest_badge_name(b).into()),
         gait: Some(gait_name(pet.manner.habits.gait).into()),
-        parts_count,
-        marks_count,
-        sheet_size,
+        parts_count: Some(pet.rig.parts.len()),
+        marks_count: Some(pet.rig.marks.len()),
         actions,
         warnings: pet.manner.warnings(),
     }
@@ -342,12 +333,12 @@ fn err_result(msg: String) -> ValidationResult {
         description: None,
         voice: None,
         kind: None,
+        morphology: None,
         nest_style: None,
         nest_badge: None,
         gait: None,
         parts_count: None,
         marks_count: None,
-        sheet_size: None,
         actions: vec![],
         warnings: vec![],
     }
@@ -356,7 +347,6 @@ fn err_result(msg: String) -> ValidationResult {
 pub struct Engine {
     pet: Pet,
     cat: Cat,
-    player: Player,
     shakes: ShakeDetector,
     sounds: SoundEvents,
     unit: f32,
@@ -368,14 +358,12 @@ pub struct Engine {
     nest_open: f32,
     pending_volume: Option<Volume>,
     pending_shake: Option<Shake>,
-    atlas_version: u32,
     pet_scene: Scene,
     nest_scene: Scene,
     dot_scene: Scene,
     frame: FrameState,
     preview_scene: Scene,
     preview_nest_scene: Scene,
-    preview_atlas: Option<Atlas>,
     preview_has_nest: u32,
     last_json: Vec<u8>,
 }
@@ -388,7 +376,6 @@ impl Engine {
         Self {
             pet,
             cat,
-            player: Player::default(),
             shakes: ShakeDetector::default(),
             sounds: SoundEvents::default(),
             unit: 0.9,
@@ -400,14 +387,12 @@ impl Engine {
             nest_open: 0.0,
             pending_volume: None,
             pending_shake: None,
-            atlas_version: 1,
             pet_scene: Scene::zeroed(),
             nest_scene: Scene::zeroed(),
             dot_scene: Scene::zeroed(),
             frame: FrameState::default(),
             preview_scene: Scene::zeroed(),
             preview_nest_scene: Scene::zeroed(),
-            preview_atlas: None,
             preview_has_nest: 0,
             last_json: Vec::new(),
         }
@@ -420,19 +405,16 @@ impl Engine {
 
     fn install_pet(&mut self, pet: Pet) {
         self.cat.set_manner(pet.manner.clone());
-        self.player = Player::default();
         self.sounds.reset();
         self.pet = pet;
-        self.atlas_version = self.atlas_version.wrapping_add(1).max(1);
     }
 
     fn pack_preview(&mut self, pet: &Pet, mode: u32, size_px: f32) {
         self.preview_has_nest = 0;
         self.preview_nest_scene = Scene::zeroed();
-        self.preview_atlas = None;
 
         match mode {
-            // 0 = crisp head/sprite icon badge
+            // 0 = crisp head icon badge
             0 => {
                 let fig = pet.icon();
                 let (origin, unit) = fitted_transform(fig.bounds(), size_px, 0.80);
@@ -446,10 +428,8 @@ impl Engine {
                 for _ in 0..240 {
                     cat.update(1.0 / 60.0, Input::at(Vec2::ZERO));
                 }
-                let mut player = Player::default();
-                player.step(&cat, 0.1);
                 let nest_fig = pet.nest_figure(1.0);
-                let pet_fig = pet.figure(&cat, &player);
+                let pet_fig = pet.figure(&cat);
                 let bounds = union_bounds(nest_fig.bounds(), pet_fig.bounds());
                 let (origin, unit) = fitted_transform(bounds, size_px, 0.84);
                 self.preview_nest_scene = pack_scene(&nest_fig, origin, unit, size_px, size_px);
@@ -471,8 +451,7 @@ impl Engine {
                 if mode == 1 {
                     cat.update(1.0 / 60.0, Input::at(vec2(0.0, 40.0)));
                 }
-                let player = Player::default();
-                let fig = pet.figure(&cat, &player);
+                let fig = pet.figure(&cat);
                 let (origin, unit) = fitted_transform(fig.bounds(), size_px, 0.80);
                 self.preview_scene = pack_scene(&fig, origin, unit, size_px, size_px);
             }
@@ -486,13 +465,6 @@ fn bytes_to_str<'a>(ptr: *const u8, len: usize) -> Result<&'a str, String> {
     }
     let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
     std::str::from_utf8(slice).map_err(|_| "invalid UTF-8 text".to_string())
-}
-
-fn bytes_slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
-    if len == 0 {
-        return &[];
-    }
-    unsafe { std::slice::from_raw_parts(ptr, len) }
 }
 
 // --- Memory management ---
@@ -565,28 +537,6 @@ pub extern "C" fn engine_frame_state_ptr(engine: *const Engine) -> *const FrameS
     unsafe { &(*engine).frame as *const FrameState }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_atlas_level_ptr(engine: *const Engine, level: u32) -> *const u8 {
-    unsafe {
-        (*engine)
-            .pet
-            .atlas()
-            .and_then(|a| a.levels.get(level as usize))
-            .map_or(std::ptr::null(), |v| v.as_ptr())
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_atlas_level_len(engine: *const Engine, level: u32) -> u32 {
-    unsafe {
-        (*engine)
-            .pet
-            .atlas()
-            .and_then(|a| a.levels.get(level as usize))
-            .map_or(0, |v| v.len() as u32)
-    }
-}
-
 // --- Pet loading & validation ---
 
 #[unsafe(no_mangle)]
@@ -602,32 +552,6 @@ pub extern "C" fn engine_load_toml(
         let id = bytes_to_str(id_ptr, id_len)?;
         let text = bytes_to_str(text_ptr, text_len)?;
         let pet = Pet::from_toml(id, text)?;
-        let meta = meta_from_pet(&pet);
-        engine.install_pet(pet);
-        Ok(meta)
-    })();
-    match res {
-        Ok(meta) => engine.set_json(&meta),
-        Err(err) => engine.set_json(&err_result(err)),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_load_sheet(
-    engine: *mut Engine,
-    id_ptr: *const u8,
-    id_len: usize,
-    json_ptr: *const u8,
-    json_len: usize,
-    img_ptr: *const u8,
-    img_len: usize,
-) -> u32 {
-    let engine = unsafe { &mut *engine };
-    let res = (|| -> Result<ValidationResult, String> {
-        let id = bytes_to_str(id_ptr, id_len)?;
-        let json = bytes_to_str(json_ptr, json_len)?;
-        let img = bytes_slice(img_ptr, img_len);
-        let pet = Pet::from_sheet(id, json, img)?;
         let meta = meta_from_pet(&pet);
         engine.install_pet(pet);
         Ok(meta)
@@ -663,34 +587,6 @@ pub extern "C" fn engine_validate_toml(
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_validate_sheet(
-    engine: *mut Engine,
-    id_ptr: *const u8,
-    id_len: usize,
-    json_ptr: *const u8,
-    json_len: usize,
-    img_ptr: *const u8,
-    img_len: usize,
-    check_id: u32,
-) -> u32 {
-    let engine = unsafe { &mut *engine };
-    let res = (|| -> Result<ValidationResult, String> {
-        let id = bytes_to_str(id_ptr, id_len)?;
-        if check_id != 0 {
-            validate_id(id)?;
-        }
-        let json = bytes_to_str(json_ptr, json_len)?;
-        let img = bytes_slice(img_ptr, img_len);
-        let pet = Pet::from_sheet(id, json, img)?;
-        Ok(meta_from_pet(&pet))
-    })();
-    match res {
-        Ok(meta) => engine.set_json(&meta),
-        Err(err) => engine.set_json(&err_result(err)),
-    }
-}
-
 // --- Offscreen thumbnail & pose preview packing ---
 
 #[unsafe(no_mangle)]
@@ -713,31 +609,6 @@ pub extern "C" fn engine_preview_toml(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_sheet(
-    engine: *mut Engine,
-    json_ptr: *const u8,
-    json_len: usize,
-    img_ptr: *const u8,
-    img_len: usize,
-    mode: u32,
-    size_px: f32,
-) -> u32 {
-    let engine = unsafe { &mut *engine };
-    let Ok(json) = bytes_to_str(json_ptr, json_len) else {
-        return 0;
-    };
-    let img = bytes_slice(img_ptr, img_len);
-    let Ok(pet) = Pet::from_sheet("preview", json, img) else {
-        return 0;
-    };
-    engine.pack_preview(&pet, mode, size_px);
-    if let Look::Sheet(atlas) = pet.look {
-        engine.preview_atlas = Some(*atlas);
-    }
-    1
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn engine_preview_scene_ptr(engine: *const Engine) -> *const u8 {
     unsafe { bytemuck::bytes_of(&(*engine).preview_scene).as_ptr() }
 }
@@ -750,43 +621,6 @@ pub extern "C" fn engine_preview_nest_scene_ptr(engine: *const Engine) -> *const
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_preview_has_nest(engine: *const Engine) -> u32 {
     unsafe { (*engine).preview_has_nest }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_atlas_w(engine: *const Engine) -> u32 {
-    unsafe { (*engine).preview_atlas.as_ref().map_or(0, |a| a.size[0]) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_atlas_h(engine: *const Engine) -> u32 {
-    unsafe { (*engine).preview_atlas.as_ref().map_or(0, |a| a.size[1]) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_atlas_levels(engine: *const Engine) -> u32 {
-    unsafe { (*engine).preview_atlas.as_ref().map_or(0, |a| a.levels.len() as u32) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_atlas_level_ptr(engine: *const Engine, level: u32) -> *const u8 {
-    unsafe {
-        (*engine)
-            .preview_atlas
-            .as_ref()
-            .and_then(|a| a.levels.get(level as usize))
-            .map_or(std::ptr::null(), |v| v.as_ptr())
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_atlas_level_len(engine: *const Engine, level: u32) -> u32 {
-    unsafe {
-        (*engine)
-            .preview_atlas
-            .as_ref()
-            .and_then(|a| a.levels.get(level as usize))
-            .map_or(0, |v| v.len() as u32)
-    }
 }
 
 // --- Interactive controls & simulation commands ---
@@ -953,7 +787,6 @@ pub extern "C" fn engine_tick(
 
     engine.cat.yarn_enabled = engine.yarn_enabled;
     engine.cat.update(dt, input);
-    engine.player.step(&engine.cat, dt);
 
     let (sound_cue, sound_stop) = engine.sounds.step(&engine.cat, dt, volume.is_some(), engine.sound_enabled);
 
@@ -974,7 +807,7 @@ pub extern "C" fn engine_tick(
         engine.nest_scene = pack_scene(&bed, engine.nest_screen * dpr, render_unit, width_px, height_px);
     }
 
-    let figure = engine.pet.figure(&engine.cat, &engine.player);
+    let figure = engine.pet.figure(&engine.cat);
     let cat_css = engine.cat.screen() * engine.unit;
     engine.pet_scene = pack_scene(&figure, cat_css * dpr, render_unit, width_px, height_px);
 
@@ -1009,11 +842,6 @@ pub extern "C" fn engine_tick(
         Activity::Moving => 3,
     };
 
-    let (atlas_w, atlas_h, atlas_levels) = engine
-        .pet
-        .atlas()
-        .map_or((0, 0, 0), |a| (a.size[0], a.size[1], a.levels.len() as u32));
-
     engine.frame = FrameState {
         cat_x: cat_css.x,
         cat_y: cat_css.y,
@@ -1026,10 +854,6 @@ pub extern "C" fn engine_tick(
         is_settled_in_nest: u32::from(engine.cat.is_settled_in_nest()),
         activity,
         posture,
-        atlas_version: engine.atlas_version,
-        atlas_w,
-        atlas_h,
-        atlas_levels,
         pad: 0,
     };
 }

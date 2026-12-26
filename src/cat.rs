@@ -12,7 +12,8 @@ mod motion;
 mod yarn;
 pub use yarn::Yarn;
 
-use crate::pet::{Action, Channel, Effect, Gait, Manner, PoseName, Trigger};
+use crate::morphology;
+use crate::pet::{Action, Channel, Effect, Gait, Manner, Morphology, PoseName, Trigger};
 use crate::pose::{self, Body, Pose, deg};
 use crate::signals::Shake;
 #[cfg(test)]
@@ -355,6 +356,7 @@ impl Cat {
 
     /// Makes it carry itself as another pet does.
     pub fn set_manner(&mut self, manner: Arc<Manner>) {
+        let switched_morphology = self.manner.morphology != manner.morphology;
         self.end_act();
         self.meow = None;
         self.volume = None;
@@ -368,6 +370,12 @@ impl Cat {
         self.since_hit = [9.; 2];
         self.reset_events();
         self.manner = manner;
+        if switched_morphology {
+            let next = self.manner.stand();
+            self.pose = next;
+            self.body.hold(next);
+            self.reset_micro_paws();
+        }
     }
 
     /// The angle now of something that turns `rate` radians a second.
@@ -619,14 +627,9 @@ impl Cat {
     pub fn feedback(&self) -> &crate::pet::Feedback {
         &self.manner.feedback
     }
-    pub(crate) fn library(&self) -> Option<&crate::sprite::Library> {
-        self.manner.library.as_deref()
-    }
+    #[cfg(feature = "desktop")]
     pub(crate) fn is_dragging(&self) -> bool {
         self.dragging
-    }
-    pub(crate) fn is_loading(&self) -> bool {
-        self.events.loading
     }
     pub fn action_index(&self) -> Option<usize> {
         if let Some((Act::Custom(i), _)) = self.act { Some(i) } else { None }
@@ -950,7 +953,8 @@ impl Cat {
         }
         // Trigger at most one new micro-step, never pairing opposite corners simultaneously.
         const OPP: [usize; 4] = [3, 2, 1, 0];
-        for i in 0..4 {
+        let ground_paws = morphology::ground_paw_indices(self.manner.morphology);
+        for &i in ground_paws {
             if airborne >= 2 || self.micro_paws[i].stepping || self.micro_paws[OPP[i]].stepping {
                 continue;
             }
@@ -968,15 +972,16 @@ impl Cat {
     /// Computes the instantaneous target `Pose` before the 240Hz joint springs.
     fn wanted(&self) -> Pose {
         let side = 1.0;
-        let base = pose::stand();
+        let morph = self.manner.morphology;
+        let base = morphology::stand(morph);
         let own = |name, pose| self.manner.own(name, pose);
         let stand = own(PoseName::Stand, base);
         let mut pose = stand;
-        pose = pose.lerp(&own(PoseName::Sit, pose::sit(side)), self.sit);
-        pose = pose.lerp(&own(PoseName::Lie, pose::loaf(side)), self.lie);
-        pose = pose.lerp(&own(PoseName::Sleep, pose::sleep(side)), self.sleep);
+        pose = pose.lerp(&own(PoseName::Sit, morphology::sit(morph, side)), self.sit);
+        pose = pose.lerp(&own(PoseName::Lie, morphology::loaf(morph, side)), self.lie);
+        pose = pose.lerp(&own(PoseName::Sleep, morphology::sleep(morph, side)), self.sleep);
 
-        // Walk & rotary gallop with speed-driven stride stretch (1.3x..1.55x) and hysteresis.
+        // Walk & run/fly/hop with speed-driven stride stretch (1.3x..1.55x) and hysteresis.
         let moving = self.moving();
         if moving > 0.001 {
             let eff_speed = self.speed.max(self.pace * 0.65);
@@ -984,8 +989,8 @@ impl Cat {
             let run_stretch = mix(1.00, 1.42, smooth(160.0, 720.0, eff_speed));
             let (walk_pose, run_pose) = match self.manner.habits.gait {
                 Gait::Float | Gait::Glide => (base, base),
-                Gait::Step => (pose::walk(self.stride, walk_stretch), pose::gallop(self.stride, run_stretch)),
-                Gait::Hop => (pose::hop(self.stride, walk_stretch, false), pose::hop(self.stride, run_stretch, true)),
+                Gait::Step => (morphology::walk(morph, self.stride, walk_stretch), morphology::run(morph, self.stride, run_stretch)),
+                Gait::Hop => (morphology::hop(morph, self.stride, walk_stretch, false), morphology::hop(morph, self.stride, run_stretch, true)),
             };
             pose = pose.add_delta(&walk_pose, &base, moving * (1.0 - self.run_blend));
             pose = pose.add_delta(&run_pose, &base, moving * self.run_blend);
@@ -995,7 +1000,9 @@ impl Cat {
         }
 
         // World-pinned micro-steps when turning/adjusting in place while standing.
-        if !matches!(self.manner.habits.gait, Gait::Float | Gait::Glide)
+        let ground_paws = morphology::ground_paw_indices(morph);
+        if !ground_paws.is_empty()
+            && !matches!(self.manner.habits.gait, Gait::Float | Gait::Glide)
             && (self.speed <= 10.0 || self.is_repositioning())
             && self.ball < 0.05
             && self.fall < 0.05
@@ -1004,7 +1011,8 @@ impl Cat {
             && self.stretch < 0.1
             && self.act.is_none()
         {
-            for (i, mp) in self.micro_paws.iter().enumerate() {
+            for &i in ground_paws {
+                let mp = &self.micro_paws[i];
                 let mut loc = self.local(mp.world);
                 // Keep within natural hip reach so wild teleportation never stretches a leg.
                 let ideal = stand.paws[i];
@@ -1038,6 +1046,10 @@ impl Cat {
         pose.chest_roll += (-lag_left * 0.015 + self.yaw_lag * 0.08).clamp(-0.18, 0.18);
         pose.tail_side += (lag_left * 0.05 - self.yaw_lag * 0.18).clamp(-0.65, 0.65);
         pose.tail_curl_side += (lag_left * 0.08 - self.yaw_lag * 0.32).clamp(-0.95, 0.95);
+        if morph == Morphology::Blob {
+            pose.wobble.x += (lag_left * 0.65 - self.yaw_lag * 1.4).clamp(-8.0, 8.0);
+            pose.wobble.y += (lag_fwd * 0.70).clamp(-8.0, 8.0);
+        }
 
         let effort = (1.0 - self.sit) * (1.0 - self.fall) * (1.0 - self.ball);
         pose.head.y -= lag_fwd.abs() * 0.24 * effort;
@@ -1085,15 +1097,15 @@ impl Cat {
         // Curled ball roll (overrides torso/legs cleanly; `cat.rolled` is applied directly in
         // `figure.rs` outside `Body`'s linear spring so finishing a multi-turn roll never rewinds!).
         if self.ball > 0.0 {
-            pose = pose.lerp(&own(PoseName::Ball, pose::ball()), self.ball);
+            pose = pose.lerp(&own(PoseName::Ball, morphology::ball(morph)), self.ball);
         }
 
-        // Full-body energetic paw slap aimed right at the black cursor dot!
+        // Full-body energetic slap/swoop/boop aimed right at the black cursor dot!
         if let Some((Act::Paw(mask), t)) = self.act {
             let dur = Act::Paw(mask).seconds(&self.manner);
             let u = (t / dur).clamp(0.0, 1.0);
             let target = self.local(self.pointer);
-            let slap = own(PoseName::Stand, pose::paw_slap(mask, u, target));
+            let slap = own(PoseName::Stand, morphology::paw_slap(morph, mask, u, target));
             pose = pose.lerp(&slap, 1.0 - self.ball);
         }
 
@@ -1110,7 +1122,13 @@ impl Cat {
             pose.head_pitch += deg(10.0) * self.stretch;
             for (i, sx) in [(0usize, 5.0f32), (1, -5.0)] {
                 let holds_prop = self.yarn_enabled && self.feedback().prop != crate::pet::Prop::Off;
-                let lift = if holds_prop { 7.0 } else { 0.0 };
+                let base_lift: f32 = match morph {
+                    Morphology::Biped => 16.0,
+                    Morphology::Avian => 20.0,
+                    Morphology::Blob => 13.0,
+                    Morphology::Quadruped => 0.0,
+                };
+                let lift = if holds_prop { base_lift.max(7.0) } else { base_lift };
                 pose.paws[i] = pose.paws[i].lerp(vec3(aim.x + sx, lift, aim.z), pin);
                 if holds_prop {
                     pose.paw_curl[i] = pose.paw_curl[i].max(0.65 * pin);
@@ -1135,10 +1153,10 @@ impl Cat {
             pose.head.y += 7.0 * rise;
             Channel::Jump.add(&mut pose, rise * smooth(120.0, 350.0, self.pace) * 7.0);
         }
-        // Periodic yoga bow stretch while sitting.
+        // Periodic stretch while sitting.
         if let Some((Act::Stretch, t)) = self.act {
             let k = smooth(0.0, 0.55, t) * (1.0 - smooth(2.1, 2.8, t));
-            pose = pose.lerp(&own(PoseName::Stretch, pose::stretch()), k);
+            pose = pose.lerp(&own(PoseName::Stretch, morphology::stretch(morph)), k);
         }
 
         // Curious gaze tracking (suppressed when asleep or inside a full-body paw slap).
@@ -1189,13 +1207,19 @@ impl Cat {
         // face away. Use the final heading even while the spin is winding down.
         if self.fall > 0.0 {
             let side = (self.heading + self.lands).cos().signum();
-            let landed = pose::fallen_toward(side, |rate| self.phase(rate));
+            let landed = morphology::fallen_toward(morph, side, |rate| self.phase(rate));
             pose = pose.lerp(&own(PoseName::Fallen, landed), self.fall);
         }
 
         if self.manner.habits.gait == Gait::Float {
             let lift = (10. + 3. * self.phase(2.5).sin()) * (1. - self.sit) * (1. - self.ball) * (1. - self.fall);
             Channel::Jump.add(&mut pose, lift);
+            if morph == Morphology::Avian {
+                let hover = (1. - self.sit) * (1. - self.ball) * (1. - self.fall) * (1. - self.run_blend);
+                let beat = self.phase(11.0).sin() * deg(36.0) * hover;
+                pose.wing_flap = [mix(pose.wing_flap[0], beat, hover), mix(pose.wing_flap[1], beat, hover)];
+                pose.wing_sweep = [mix(pose.wing_sweep[0], deg(-12.0), hover), mix(pose.wing_sweep[1], deg(-12.0), hover)];
+            }
         }
         // Ear twitch and blinking.
         pose.ear_pitch[0] += self.twitch[0] * 0.55;

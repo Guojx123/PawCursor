@@ -1,30 +1,28 @@
 //! A pet that somebody made: a folder with a `pet.toml`, which shapes, colors
-//! and animates the built-in skeleton, or with a `pet.json` and a sprite sheet
-//! as Codex has them. Both are plain data, and nothing in them is run.
+//! and animates the 2.5D procedural skeleton. It is plain data, and nothing in
+//! it is run.
 //!
 //! `skills/cat-cursor-pet/SKILL.md` teaches an AI to write them; what changes
 //! here has to change there.
 
 use crate::cat::Cat;
 use crate::figure::Figure;
+use crate::morphology;
 use crate::pose::{self, Pose, deg};
-use crate::sprite::{Atlas, Player};
 use serde::{
     Deserialize, Deserializer,
     de::{self, SeqAccess, Visitor},
 };
 use std::{collections::BTreeMap, fmt, fs, path::Path, sync::Arc};
 
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// The pets that are always there, in the format of any other.
 pub const BUILT_IN: [(&str, &str); 2] =
     [("black", include_str!("../pets/black/pet.toml")), ("orange", include_str!("../pets/orange/pet.toml"))];
 
 pub const RIG_FILE: &str = "pet.toml";
-pub const SHEET_FILE: &str = "pet.json";
 
 const MAX_TEXT: u64 = 256 * 1024;
-const MAX_IMAGE: u64 = 32 * 1024 * 1024;
 const MAX_PARTS: usize = 24;
 const MAX_MARKS: usize = 32;
 const MAX_ACTIONS: usize = 64;
@@ -41,38 +39,97 @@ pub struct Pet {
     pub description: String,
     pub manner: Arc<Manner>,
     pub nest: Nest,
-    pub look: Look,
+    pub rig: Box<Rig>,
 }
 
-pub enum Look {
-    Rig(Box<Rig>),
-    Sheet(Box<Atlas>),
+/// Skeletal body plan that determines topology, gaits, and procedural geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Morphology {
+    #[default]
+    Quadruped,
+    Biped,
+    Avian,
+    Blob,
+}
+
+impl Morphology {
+    pub const ALL: [Morphology; 4] = [
+        Morphology::Quadruped,
+        Morphology::Biped,
+        Morphology::Avian,
+        Morphology::Blob,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Morphology::Quadruped => "quadruped",
+            Morphology::Biped => "biped",
+            Morphology::Avian => "avian",
+            Morphology::Blob => "blob",
+        }
+    }
 }
 
 /// How the skeleton is shaped and colored.
 #[derive(Clone, Debug)]
 pub struct Rig {
+    pub morphology: Morphology,
     pub colors: Colors,
     pub shape: Shape,
     pub ears: Ears,
     pub tail: Tail,
+    pub wings: Wings,
+    pub beak: Beak,
+    pub arms: Arms,
+    pub blob: BlobShape,
     pub eyes: Eyes,
     pub mouth: Mouth,
     pub parts: Vec<Part>,
     pub marks: Vec<Mark>,
 }
 
+impl Rig {
+    pub fn wing_style(&self) -> WingStyle {
+        self.wings.style.unwrap_or(match self.morphology {
+            Morphology::Avian => WingStyle::Feathered,
+            _ => WingStyle::None,
+        })
+    }
+
+    pub fn beak_style(&self) -> BeakStyle {
+        self.beak.style.unwrap_or(match self.morphology {
+            Morphology::Avian => BeakStyle::Short,
+            _ => BeakStyle::None,
+        })
+    }
+
+    pub fn arm_style(&self) -> ArmStyle {
+        self.arms.style.unwrap_or(match self.morphology {
+            Morphology::Biped => ArmStyle::Arm,
+            _ => ArmStyle::None,
+        })
+    }
+
+    pub fn tail_style(&self) -> TailStyle {
+        self.tail.style.unwrap_or(match self.morphology {
+            Morphology::Avian => TailStyle::Fan,
+            Morphology::Blob => TailStyle::None,
+            Morphology::Quadruped | Morphology::Biped => TailStyle::Cylindrical,
+        })
+    }
+}
+
 /// How it carries itself and what it does.
 #[derive(Clone, Debug)]
 pub struct Manner {
+    pub morphology: Morphology,
     /// What it says when the volume changes.
     pub voice: String,
     pub habits: Habits,
     pub motion: Motion,
     pub idle: Idle,
     pub feedback: Feedback,
-    pub library: Option<Arc<crate::sprite::Library>>,
-    pub(crate) grip: Option<glam::Vec2>,
     pub responses: BTreeMap<Trigger, Response>,
     /// What is added to each of the built-in poses.
     poses: [Pose; PoseName::COUNT],
@@ -97,6 +154,8 @@ impl<'de> Deserialize<'de> for Hex {
 #[serde(deny_unknown_fields)]
 struct File {
     format: u32,
+    #[serde(default)]
+    morphology: Morphology,
     name: String,
     #[serde(default)]
     author: String,
@@ -111,6 +170,14 @@ struct File {
     ears: Ears,
     #[serde(default)]
     tail: Tail,
+    #[serde(default)]
+    wings: Wings,
+    #[serde(default)]
+    beak: Beak,
+    #[serde(default)]
+    arms: Arms,
+    #[serde(default)]
+    blob: BlobShape,
     #[serde(default)]
     eyes: Eyes,
     #[serde(default)]
@@ -165,6 +232,10 @@ pub struct Colors {
     pub paws: Option<Hex>,
     pub tail: Option<Hex>,
     pub tail_tip: Option<Hex>,
+    pub wings: Option<Hex>,
+    pub arms: Option<Hex>,
+    pub belly: Option<Hex>,
+    pub beak: Option<Hex>,
 }
 
 fn red() -> Hex {
@@ -225,9 +296,18 @@ impl Default for Ears {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TailStyle {
+    Cylindrical,
+    Fan,
+    None,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tail {
+    pub style: Option<TailStyle>,
     pub length: f32,
     /// At its root, in its middle and at its tip.
     pub radius: Option<[f32; 3]>,
@@ -235,7 +315,90 @@ pub struct Tail {
 
 impl Default for Tail {
     fn default() -> Self {
-        Tail { length: 1.0, radius: None }
+        Tail { style: None, length: 1.0, radius: None }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WingStyle {
+    Feathered,
+    Bat,
+    Fin,
+    None,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wings {
+    pub style: Option<WingStyle>,
+    pub span: f32,
+    pub width: f32,
+}
+
+impl Default for Wings {
+    fn default() -> Self {
+        Wings { style: None, span: 1.0, width: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeakStyle {
+    Short,
+    Long,
+    Hooked,
+    None,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Beak {
+    pub style: Option<BeakStyle>,
+    pub length: f32,
+    pub width: f32,
+}
+
+impl Default for Beak {
+    fn default() -> Self {
+        Beak { style: None, length: 1.0, width: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArmStyle {
+    Arm,
+    Flipper,
+    Nub,
+    None,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Arms {
+    pub style: Option<ArmStyle>,
+    pub length: f32,
+    pub width: f32,
+}
+
+impl Default for Arms {
+    fn default() -> Self {
+        Arms { style: None, length: 1.0, width: 1.0 }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BlobShape {
+    pub roundness: f32,
+    pub jiggle: f32,
+    pub flatness: f32,
+}
+
+impl Default for BlobShape {
+    fn default() -> Self {
+        BlobShape { roundness: 1.0, jiggle: 1.0, flatness: 1.0 }
     }
 }
 
@@ -416,6 +579,12 @@ pub enum Bone {
     BackRight,
     EarLeft,
     EarRight,
+    WingLeft,
+    WingRight,
+    ArmLeft,
+    ArmRight,
+    FootLeft,
+    FootRight,
 }
 
 /// A solid the pet has on top of the built-in ones: a muzzle, a hat, a horn.
@@ -874,6 +1043,26 @@ channels! {
     BackRightX "back_right_x" 40.0 |p, v| p.paws[3].x += v;
     BackRightY "back_right_y" 60.0 |p, v| p.paws[3].y += v;
     BackRightZ "back_right_z" 40.0 |p, v| p.paws[3].z += v;
+    ArmLeftX "arm_left_x" 40.0 |p, v| p.paws[0].x += v;
+    ArmLeftY "arm_left_y" 60.0 |p, v| p.paws[0].y += v;
+    ArmLeftZ "arm_left_z" 40.0 |p, v| p.paws[0].z += v;
+    ArmRightX "arm_right_x" 40.0 |p, v| p.paws[1].x += v;
+    ArmRightY "arm_right_y" 60.0 |p, v| p.paws[1].y += v;
+    ArmRightZ "arm_right_z" 40.0 |p, v| p.paws[1].z += v;
+    FootLeftX "foot_left_x" 40.0 |p, v| p.paws[2].x += v;
+    FootLeftY "foot_left_y" 60.0 |p, v| p.paws[2].y += v;
+    FootLeftZ "foot_left_z" 40.0 |p, v| p.paws[2].z += v;
+    FootRightX "foot_right_x" 40.0 |p, v| p.paws[3].x += v;
+    FootRightY "foot_right_y" 60.0 |p, v| p.paws[3].y += v;
+    FootRightZ "foot_right_z" 40.0 |p, v| p.paws[3].z += v;
+    WingFlap "wing_flap" 90.0 |p, v| p.wing_flap = p.wing_flap.map(|w| w + deg(v));
+    WingFlapLeft "wing_flap_left" 90.0 |p, v| p.wing_flap[0] += deg(v);
+    WingFlapRight "wing_flap_right" 90.0 |p, v| p.wing_flap[1] += deg(v);
+    WingSweep "wing_sweep" 90.0 |p, v| p.wing_sweep = p.wing_sweep.map(|w| w + deg(v));
+    WingSweepLeft "wing_sweep_left" 90.0 |p, v| p.wing_sweep[0] += deg(v);
+    WingSweepRight "wing_sweep_right" 90.0 |p, v| p.wing_sweep[1] += deg(v);
+    WobbleX "wobble_x" 20.0 |p, v| p.wobble.x += v;
+    WobbleZ "wobble_z" 20.0 |p, v| p.wobble.y += v;
     TailLift "tail_lift" 120.0 |p, v| p.tail_lift += deg(v);
     TailCurlUp "tail_curl_up" 270.0 |p, v| p.tail_curl_up += deg(v);
     TailSide "tail_side" 120.0 |p, v| p.tail_side += deg(v);
@@ -1004,13 +1193,12 @@ impl Action {
 impl Default for Manner {
     fn default() -> Self {
         Manner {
+            morphology: Morphology::Quadruped,
             voice: meow(),
             habits: Habits::default(),
             motion: Motion::default(),
             idle: Idle::default(),
             feedback: Feedback::default(),
-            library: None,
-            grip: None,
             responses: Default::default(),
             poses: [bytemuck::Zeroable::zeroed(); PoseName::COUNT],
             actions: vec![],
@@ -1069,11 +1257,12 @@ impl Manner {
     }
 
     pub fn stand(&self) -> Pose {
-        self.own(PoseName::Stand, pose::stand())
+        self.own(PoseName::Stand, morphology::stand(self.morphology))
     }
 
     fn new(file: &File, voice: String, actions: Vec<Action>) -> Self {
         let mut manner = Manner {
+            morphology: file.morphology,
             voice,
             feedback: file.feedback.clone(),
             motion: file.motion,
@@ -1089,7 +1278,13 @@ impl Manner {
             }
         }
         // The hips and shoulders are as high as the legs are long.
-        let higher = (file.shape.leg_length - 1.0) * 23.5;
+        let leg_scale = match file.morphology {
+            Morphology::Quadruped => 23.5,
+            Morphology::Biped => 14.0,
+            Morphology::Avian => 10.0,
+            Morphology::Blob => 0.0,
+        };
+        let higher = (file.shape.leg_length - 1.0) * leg_scale;
         for (name, hips, chest) in
             [(PoseName::Stand, 1.0, 1.0), (PoseName::Sit, 0.0, 0.6), (PoseName::Stretch, 1.0, 0.0)]
         {
@@ -1154,6 +1349,15 @@ fn check_look(file: &File, bad: &mut Problems) {
     for radius in file.tail.radius.into_iter().flatten() {
         bad.range("tail.radius", radius, 1.0, 10.0);
     }
+    bad.range("wings.span", file.wings.span, 0.4, 1.8);
+    bad.range("wings.width", file.wings.width, 0.5, 1.6);
+    bad.range("beak.length", file.beak.length, 0.4, 2.0);
+    bad.range("beak.width", file.beak.width, 0.5, 1.8);
+    bad.range("arms.length", file.arms.length, 0.4, 1.6);
+    bad.range("arms.width", file.arms.width, 0.5, 1.6);
+    bad.range("blob.roundness", file.blob.roundness, 0.5, 1.5);
+    bad.range("blob.jiggle", file.blob.jiggle, 0.0, 2.0);
+    bad.range("blob.flatness", file.blob.flatness, 0.5, 1.5);
     bad.range("eyes.size", file.eyes.size, 0.4, 1.6);
     bad.range("eyes.spread", file.eyes.spread, 0.5, 1.8);
     bad.range("eyes.up", file.eyes.up, -20.0, 30.0);
@@ -1457,29 +1661,6 @@ fn check_action(i: usize, from: ActionFile, parts: &[Part], bad: &mut Problems) 
     }
 }
 
-/// What Codex writes, and what this app can be told besides.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SheetFile {
-    cat_cursor: Option<crate::sprite::Library>,
-    display_name: String,
-    #[serde(default)]
-    author: String,
-    #[serde(default)]
-    description: String,
-    spritesheet_path: String,
-    #[serde(default = "one")]
-    scale: f32,
-    #[serde(default = "hey")]
-    voice: String,
-    #[serde(default)]
-    nest: Nest,
-}
-
-fn hey() -> String {
-    "HEY!".into()
-}
-
 fn check_name(name: &str, bad: &mut Problems) {
     if name.trim().is_empty() || name.chars().count() > 24 || name.chars().any(char::is_control) {
         bad.add("the name has to be 1 to 24 letters long");
@@ -1488,28 +1669,6 @@ fn check_name(name: &str, bad: &mut Problems) {
 
 fn check_nest(nest: &Nest, bad: &mut Problems) {
     bad.range("nest.scale", nest.scale, 0.8, 1.15);
-}
-
-impl SheetFile {
-    fn parse(text: &str) -> Result<Self, String> {
-        let mut file: Self = serde_json::from_str(text).map_err(|e| format!("{SHEET_FILE}: {e}"))?;
-        let mut bad = Problems::default();
-        check_name(&file.display_name, &mut bad);
-        bad.range("scale", file.scale, 0.5, 1.4);
-        check_nest(&file.nest, &mut bad);
-        if let Some(lib) = &file.cat_cursor {
-            lib.validate()?;
-            check_motion(lib.motion, Idle::default(), &mut bad);
-            check_habits(&lib.habits, &mut bad);
-        }
-        file.voice = bad.speech("voice", &file.voice);
-        // A pet has no business outside its folder.
-        let path = Path::new(&file.spritesheet_path);
-        if path.components().count() != 1 || path.file_name().is_none() {
-            bad.add("spritesheetPath has to be a file in the same folder");
-        }
-        bad.end(file)
-    }
 }
 
 fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
@@ -1544,25 +1703,21 @@ pub fn id_of(folder: &Path) -> Result<String, String> {
     validate_id(id)
 }
 
-/// The name of the pet in `folder`, without looking at its images.
+/// The name of the pet in `folder`.
 pub fn name_of(folder: &Path) -> Result<String, String> {
     id_of(folder)?;
-    if folder.join(RIG_FILE).exists() {
-        return Ok(Pet::from_toml("", &read_text(&folder.join(RIG_FILE))?)?.name);
-    }
-    let file = SheetFile::parse(&read_text(&folder.join(SHEET_FILE))?)?;
-    if !folder.join(&file.spritesheet_path).is_file() {
-        return Err(format!("there is no {}", file.spritesheet_path));
-    }
-    Ok(file.display_name)
+    Ok(Pet::from_toml("", &read_text(&folder.join(RIG_FILE))?)?.name)
 }
 
 impl Pet {
     pub fn from_toml(id: &str, text: &str) -> Result<Self, String> {
         let mut file: File = toml::from_str(text).map_err(|e| format!("{RIG_FILE}: {e}"))?;
         let mut bad = Problems::default();
-        if file.format != FORMAT {
-            bad.add(format!("format is {}, but this version of the app reads {FORMAT}", file.format));
+        if !(1..=FORMAT).contains(&file.format) {
+            bad.add(format!("format is {}, but this version of the app reads 1 to {FORMAT}", file.format));
+        }
+        if file.format == 1 && file.morphology != Morphology::Quadruped {
+            bad.add(format!("morphology \"{}\" requires format = 2", file.morphology.name()));
         }
         check_name(&file.name, &mut bad);
         check_look(&file, &mut bad);
@@ -1602,48 +1757,28 @@ impl Pet {
             }
         }
         let manner = Arc::new(Manner::new(&file, voice, actions));
-        let File { name, author, description, colors, shape, ears, tail, eyes, mouth, nest, parts, marks, .. } = file;
-        let rig = Rig { colors, shape, ears, tail, eyes, mouth, parts, marks };
-        bad.end(Pet { id: id.into(), name, author, description, manner, nest, look: Look::Rig(Box::new(rig)) })
-    }
-
-    pub fn from_sheet(id: &str, text: &str, image: &[u8]) -> Result<Self, String> {
-        let file = SheetFile::parse(text)?;
-        if image.len() as u64 > MAX_IMAGE {
-            return Err(format!(
-                "{} is {} KB, but at most {} KB will do",
-                file.spritesheet_path,
-                image.len() / 1024,
-                MAX_IMAGE / 1024
-            ));
-        }
-        let path = &file.spritesheet_path;
-        let atlas =
-            Atlas::load(image, path, file.scale, file.cat_cursor.as_ref()).map_err(|e| format!("{path}: {e}"))?;
-        let mut manner = Manner { voice: file.voice, ..Default::default() };
-        if let Some(lib) = file.cat_cursor {
-            manner.grip = lib.prop_anchor.map(|pt| atlas.point(pt));
-            manner.feedback = lib.feedback.clone();
-            manner.habits = lib.habits.clone();
-            manner.motion = lib.motion;
-            manner.responses = lib.responses.clone();
-            for on in Trigger::ALL {
-                if lib.bound(on) {
-                    manner.responses.entry(on).or_insert(Response::Replace);
-                }
-            }
-            manner.library = Some(Arc::new(lib));
-        }
-        let manner = Arc::new(manner);
-        Ok(Pet {
-            id: id.into(),
-            name: file.display_name,
-            author: file.author,
-            description: file.description,
-            manner,
-            nest: file.nest,
-            look: Look::Sheet(Box::new(atlas)),
-        })
+        let File {
+            morphology,
+            name,
+            author,
+            description,
+            colors,
+            shape,
+            ears,
+            tail,
+            wings,
+            beak,
+            arms,
+            blob,
+            eyes,
+            mouth,
+            nest,
+            parts,
+            marks,
+            ..
+        } = file;
+        let rig = Rig { morphology, colors, shape, ears, tail, wings, beak, arms, blob, eyes, mouth, parts, marks };
+        bad.end(Pet { id: id.into(), name, author, description, manner, nest, rig: Box::new(rig) })
     }
 
     pub fn built_in(id: &str) -> Option<Self> {
@@ -1655,47 +1790,20 @@ impl Pet {
     pub fn open(folder: &Path) -> Result<Self, String> {
         let id = id_of(folder)?;
         let rig = folder.join(RIG_FILE);
-        if rig.exists() {
-            return Self::from_toml(&id, &read_text(&rig)?);
+        if !rig.exists() {
+            return Err(format!("there is no {RIG_FILE} in {}", folder.display()));
         }
-        let sheet = folder.join(SHEET_FILE);
-        if !sheet.exists() {
-            return Err(format!("there is no {RIG_FILE} and no {SHEET_FILE} in {}", folder.display()));
-        }
-        let text = read_text(&sheet)?;
-        let file = SheetFile::parse(&text)?;
-        let image = read(&folder.join(&file.spritesheet_path), MAX_IMAGE)?;
-        Self::from_sheet(&id, &text, &image)
+        Self::from_toml(&id, &read_text(&rig)?)
     }
 
-    pub fn atlas(&self) -> Option<&Atlas> {
-        match &self.look {
-            Look::Rig(_) => None,
-            Look::Sheet(atlas) => Some(atlas),
-        }
-    }
-
-    /// Gives up the images, which are large, once the renderer has them.
-    pub fn drop_images(&mut self) {
-        if let Look::Sheet(atlas) = &mut self.look {
-            atlas.levels = vec![];
-        }
-    }
-
-    /// The pet as `cat` moves it. `player` tells the frame of a sprite sheet.
-    pub fn figure(&self, cat: &Cat, player: &Player) -> Figure {
-        match &self.look {
-            Look::Rig(rig) => Figure::of(cat, rig),
-            Look::Sheet(atlas) => Figure::sprite(cat, atlas, player),
-        }
+    /// The pet as `cat` moves it.
+    pub fn figure(&self, cat: &Cat) -> Figure {
+        Figure::of(cat, &self.rig)
     }
 
     /// The pet as an icon for the menu bar.
     pub fn icon(&self) -> Figure {
-        match &self.look {
-            Look::Rig(rig) => Figure::tray_icon(rig),
-            Look::Sheet(atlas) => Figure::sprite_icon(atlas),
-        }
+        Figure::tray_icon(&self.rig)
     }
 
     /// The pet's corner nest, scaled by `open` (`0..1`) as it appears or disappears.
@@ -1802,7 +1910,11 @@ mod tests {
             assert!(wrong(more).contains(says), "no \"{says}\" in: {}", wrong(more));
         }
         assert!(
-            Pet::from_toml("t", &format!("format = 2\nname = \"T\"\n{COLORS}")).is_err_and(|e| e.contains("format"))
+            Pet::from_toml("t", &format!("format = 3\nname = \"T\"\n{COLORS}")).is_err_and(|e| e.contains("format"))
+        );
+        assert!(
+            Pet::from_toml("t", &format!("format = 1\nmorphology = \"biped\"\nname = \"T\"\n{COLORS}"))
+                .is_err_and(|e| e.contains("format = 2"))
         );
         let color = COLORS.replace("#EE8E35", "orange");
         assert!(
@@ -1885,7 +1997,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_folders_of_either_kind() {
+    fn reads_pet_folders() {
         let dir = std::env::temp_dir().join(format!("cat-cursor-pet-{}", std::process::id()));
         let folder = |name: &str| {
             let folder = dir.join(name);
@@ -1895,25 +2007,10 @@ mod tests {
         let write = |folder: &Path, name: &str, data: &[u8]| {
             fs::write(folder.join(name), data).expect("the temporary folder is there to write to");
         };
-        let sprite = folder("blocky");
-        write(&sprite, "pet.json", br##"{"id":"b","displayName":"Blocky","description":"","spritesheetPath":"s.png","nest":{"style":"pad","badge":"bolt","outer":"#334455"},"new":1}"##);
-        assert!(name_of(&sprite).is_err_and(|e| e.contains("s.png")));
-        write(&sprite, "s.png", &crate::sprite::blocks(9, None));
-        let pet = Pet::open(&sprite).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!((pet.id.as_str(), pet.name.as_str(), pet.manner.voice.as_str()), ("blocky", "Blocky", "HEY!"));
-        assert_eq!((pet.nest.style, pet.nest.badge), (NestStyle::Pad, Some(NestBadge::Bolt)));
-        assert!(pet.atlas().is_some());
-        assert_eq!(name_of(&sprite), Ok("Blocky".into()));
-
-        for path in ["../blocky/s.png", "/etc/hosts", "", ".."] {
-            write(&sprite, "pet.json", format!(r#"{{"displayName":"B","spritesheetPath":"{path}"}}"#).as_bytes());
-            assert!(name_of(&sprite).is_err_and(|e| e.contains("same folder")), "{path}");
-        }
-
         let rig = folder("\u{5c0f}\u{864e}");
         write(&rig, RIG_FILE, format!("format = 1\nname = \"\u{5c0f}\u{864e}\"\n{COLORS}").as_bytes());
         assert_eq!(name_of(&rig), Ok("\u{5c0f}\u{864e}".into()));
-        assert!(Pet::open(&rig).is_ok_and(|p| p.id == "\u{5c0f}\u{864e}" && p.atlas().is_none()));
+        assert!(Pet::open(&rig).is_ok_and(|p| p.id == "\u{5c0f}\u{864e}"));
         let taken = folder("black");
         write(&taken, RIG_FILE, format!("format = 1\nname = \"T\"\n{COLORS}").as_bytes());
         assert!(name_of(&taken).is_err_and(|e| e.contains("built-in")));

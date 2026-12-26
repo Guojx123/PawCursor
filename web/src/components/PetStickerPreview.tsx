@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { loadPetSheetBytes } from '../engine/petPacker';
 import type { WasmPetEngine } from '../engine/wasmEngine';
 import type { MarketplacePet } from '../types/pet';
 
@@ -29,25 +28,9 @@ export function PetStickerPreview({ engine, pet, mode = 3, sizePx = 280, classNa
 
     const run = async () => {
       const cacheKey = `${pet.id}:${pet.createdAt}`;
-      if (pet.kind === 'rig' && pet.tomlText) {
+      if (pet.tomlText) {
         const rendered = engine.renderTomlPreview(pet.tomlText, mode, sizePx, cacheKey);
         if (!cancelled && rendered) setSrc(rendered);
-        return;
-      }
-      if (pet.kind === 'sheet' && pet.sheetJson) {
-        if (pet.previewUrl && mode === 3) {
-          if (!cancelled) setSrc(pet.previewUrl);
-          return;
-        }
-        try {
-          const bytes = await loadPetSheetBytes(pet);
-          if (!bytes || cancelled) return;
-          const sheetMode: 0 | 1 | 2 = mode === 2 ? 2 : mode === 0 ? 0 : 1;
-          const rendered = engine.renderSheetPreview(pet.sheetJson, bytes, sheetMode, sizePx, cacheKey);
-          if (!cancelled && rendered) setSrc(rendered);
-        } catch {
-          if (!cancelled && pet.previewUrl) setSrc(pet.previewUrl);
-        }
       }
     };
 

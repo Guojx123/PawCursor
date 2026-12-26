@@ -1,4 +1,4 @@
-export type PetKind = 'rig' | 'sheet';
+export type PetKind = 'rig';
 
 export type NestStyleName = 'cushion' | 'box' | 'basket' | 'grass' | 'cloud' | 'pad';
 
@@ -23,7 +23,6 @@ export interface PetValidationResult {
   gait?: string;
   partsCount?: number;
   marksCount?: number;
-  sheetSize?: [number, number];
   actions?: PetActionMeta[];
   warnings?: string[];
 }
@@ -43,11 +42,6 @@ export interface MarketplacePet {
   builtin?: boolean;
   official?: boolean;
   tomlText?: string;
-  sheetJson?: string;
-  sheetFilename?: string;
-  sheetUrl?: string;
-  /** In-memory/local binary spritesheet data URL or object URL for instant client previews */
-  sheetDataUrl?: string;
   previewUrl?: string;
   likes: number;
   downloads: number;

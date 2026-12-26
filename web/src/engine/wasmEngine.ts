@@ -1,6 +1,6 @@
 import type { EngineTelemetry, PetValidationResult } from '../types/pet';
 import { SCENE_BYTE_LENGTH } from './figureShader';
-import { WebGLFigureRenderer, type AtlasMipData } from './webglRenderer';
+import { WebGLFigureRenderer } from './webglRenderer';
 
 interface WasmExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
@@ -15,18 +15,7 @@ interface WasmExports extends WebAssembly.Exports {
   engine_nest_scene_ptr(engine: number): number;
   engine_dot_scene_ptr(engine: number): number;
   engine_frame_state_ptr(engine: number): number;
-  engine_atlas_level_ptr(engine: number, level: number): number;
-  engine_atlas_level_len(engine: number, level: number): number;
   engine_load_toml(engine: number, idPtr: number, idLen: number, textPtr: number, textLen: number): number;
-  engine_load_sheet(
-    engine: number,
-    idPtr: number,
-    idLen: number,
-    jsonPtr: number,
-    jsonLen: number,
-    imgPtr: number,
-    imgLen: number,
-  ): number;
   engine_validate_toml(
     engine: number,
     idPtr: number,
@@ -35,34 +24,10 @@ interface WasmExports extends WebAssembly.Exports {
     textLen: number,
     checkId: number,
   ): number;
-  engine_validate_sheet(
-    engine: number,
-    idPtr: number,
-    idLen: number,
-    jsonPtr: number,
-    jsonLen: number,
-    imgPtr: number,
-    imgLen: number,
-    checkId: number,
-  ): number;
   engine_preview_toml(engine: number, textPtr: number, textLen: number, mode: number, sizePx: number): number;
-  engine_preview_sheet(
-    engine: number,
-    jsonPtr: number,
-    jsonLen: number,
-    imgPtr: number,
-    imgLen: number,
-    mode: number,
-    sizePx: number,
-  ): number;
   engine_preview_scene_ptr(engine: number): number;
   engine_preview_nest_scene_ptr(engine: number): number;
   engine_preview_has_nest(engine: number): number;
-  engine_preview_atlas_w(engine: number): number;
-  engine_preview_atlas_h(engine: number): number;
-  engine_preview_atlas_levels(engine: number): number;
-  engine_preview_atlas_level_ptr(engine: number, level: number): number;
-  engine_preview_atlas_level_len(engine: number, level: number): number;
   engine_set_options(engine: number, yarn: number, swipeToNest: number, sound: number): void;
   engine_set_nest_pos(engine: number, x: number, y: number): void;
   engine_go_to_nest(engine: number, x: number, y: number): void;
@@ -95,10 +60,6 @@ export interface TickOutput {
   drawDot: boolean;
   soundCue: number;
   soundStop: boolean;
-  atlasVersion: number;
-  atlasW: number;
-  atlasH: number;
-  atlasLevels: number;
 }
 
 const encoder = new TextEncoder();
@@ -169,20 +130,6 @@ export class WasmPetEngine {
     }
   }
 
-  loadSheet(id: string, jsonText: string, imageBytes: Uint8Array): PetValidationResult {
-    const idBuf = this.allocBytes(encoder.encode(id));
-    const jsonBuf = this.allocBytes(encoder.encode(jsonText));
-    const imgBuf = this.allocBytes(imageBytes);
-    try {
-      this.ex.engine_load_sheet(this.ptr, idBuf.ptr, idBuf.len, jsonBuf.ptr, jsonBuf.len, imgBuf.ptr, imgBuf.len);
-      return this.readJson<PetValidationResult>();
-    } finally {
-      this.freeBytes(idBuf);
-      this.freeBytes(jsonBuf);
-      this.freeBytes(imgBuf);
-    }
-  }
-
   validateToml(id: string, tomlText: string, checkId = true): PetValidationResult {
     const idBuf = this.allocBytes(encoder.encode(id));
     const textBuf = this.allocBytes(encoder.encode(tomlText));
@@ -192,29 +139,6 @@ export class WasmPetEngine {
     } finally {
       this.freeBytes(idBuf);
       this.freeBytes(textBuf);
-    }
-  }
-
-  validateSheet(id: string, jsonText: string, imageBytes: Uint8Array, checkId = true): PetValidationResult {
-    const idBuf = this.allocBytes(encoder.encode(id));
-    const jsonBuf = this.allocBytes(encoder.encode(jsonText));
-    const imgBuf = this.allocBytes(imageBytes);
-    try {
-      this.ex.engine_validate_sheet(
-        this.ptr,
-        idBuf.ptr,
-        idBuf.len,
-        jsonBuf.ptr,
-        jsonBuf.len,
-        imgBuf.ptr,
-        imgBuf.len,
-        checkId ? 1 : 0,
-      );
-      return this.readJson<PetValidationResult>();
-    } finally {
-      this.freeBytes(idBuf);
-      this.freeBytes(jsonBuf);
-      this.freeBytes(imgBuf);
     }
   }
 
@@ -286,7 +210,7 @@ export class WasmPetEngine {
       replaceCursor ? 1 : 0,
     );
     const base = this.ex.engine_frame_state_ptr(this.ptr);
-    const dv = new DataView(this.ex.memory.buffer, base, 64);
+    const dv = new DataView(this.ex.memory.buffer, base, 48);
     return {
       telemetry: {
         catX: dv.getFloat32(0, true),
@@ -301,10 +225,6 @@ export class WasmPetEngine {
       drawDot: dv.getUint32(16, true) !== 0,
       soundCue: dv.getUint32(20, true),
       soundStop: dv.getUint32(24, true) !== 0,
-      atlasVersion: dv.getUint32(44, true),
-      atlasW: dv.getUint32(48, true),
-      atlasH: dv.getUint32(52, true),
-      atlasLevels: dv.getUint32(56, true),
     };
   }
 
@@ -318,18 +238,6 @@ export class WasmPetEngine {
 
   getDotSceneView(): Uint8Array {
     return new Uint8Array(this.ex.memory.buffer, this.ex.engine_dot_scene_ptr(this.ptr), SCENE_BYTE_LENGTH);
-  }
-
-  getCurrentAtlas(width: number, height: number, levelCount: number): AtlasMipData | null {
-    if (width === 0 || height === 0 || levelCount === 0) return null;
-    const levels: Uint8Array[] = [];
-    for (let i = 0; i < levelCount; i++) {
-      const ptr = this.ex.engine_atlas_level_ptr(this.ptr, i);
-      const len = this.ex.engine_atlas_level_len(this.ptr, i);
-      if (!ptr || !len) return null;
-      levels.push(new Uint8Array(this.ex.memory.buffer, ptr, len));
-    }
-    return { width, height, levels };
   }
 
   private ensurePreviewRenderer(sizePx: number): { canvas: HTMLCanvasElement; renderer: WebGLFigureRenderer } {
@@ -357,64 +265,6 @@ export class WasmPetEngine {
     if (!ok) return null;
 
     const { canvas, renderer } = this.ensurePreviewRenderer(sizePx);
-    renderer.uploadAtlas(null);
-    renderer.clear();
-    if (this.ex.engine_preview_has_nest(this.ptr)) {
-      const nestBytes = new Uint8Array(
-        this.ex.memory.buffer,
-        this.ex.engine_preview_nest_scene_ptr(this.ptr),
-        SCENE_BYTE_LENGTH,
-      );
-      renderer.drawScene(nestBytes);
-    }
-    const petBytes = new Uint8Array(
-      this.ex.memory.buffer,
-      this.ex.engine_preview_scene_ptr(this.ptr),
-      SCENE_BYTE_LENGTH,
-    );
-    renderer.drawScene(petBytes);
-    const dataUrl = canvas.toDataURL('image/png');
-    if (key) this.previewCache.set(key, dataUrl);
-    return dataUrl;
-  }
-
-  /** Renders a crisp sticker preview PNG DataURL for a spritesheet pet pack. */
-  renderSheetPreview(
-    jsonText: string,
-    imageBytes: Uint8Array,
-    mode: 0 | 1 | 2 = 0,
-    sizePx = 280,
-    cacheKey?: string,
-  ): string | null {
-    const key = cacheKey ? `${cacheKey}:${mode}:${sizePx}` : undefined;
-    if (key && this.previewCache.has(key)) {
-      return this.previewCache.get(key)!;
-    }
-    const jsonBuf = this.allocBytes(encoder.encode(jsonText));
-    const imgBuf = this.allocBytes(imageBytes);
-    let ok = 0;
-    try {
-      ok = this.ex.engine_preview_sheet(this.ptr, jsonBuf.ptr, jsonBuf.len, imgBuf.ptr, imgBuf.len, mode, sizePx);
-    } finally {
-      this.freeBytes(jsonBuf);
-      this.freeBytes(imgBuf);
-    }
-    if (!ok) return null;
-
-    const w = this.ex.engine_preview_atlas_w(this.ptr);
-    const h = this.ex.engine_preview_atlas_h(this.ptr);
-    const lvls = this.ex.engine_preview_atlas_levels(this.ptr);
-    const levels: Uint8Array[] = [];
-    for (let i = 0; i < lvls; i++) {
-      const ptr = this.ex.engine_preview_atlas_level_ptr(this.ptr, i);
-      const len = this.ex.engine_preview_atlas_level_len(this.ptr, i);
-      if (ptr && len) {
-        levels.push(new Uint8Array(this.ex.memory.buffer, ptr, len));
-      }
-    }
-
-    const { canvas, renderer } = this.ensurePreviewRenderer(sizePx);
-    renderer.uploadAtlas(w && h && levels.length ? { width: w, height: h, levels } : null);
     renderer.clear();
     if (this.ex.engine_preview_has_nest(this.ptr)) {
       const nestBytes = new Uint8Array(

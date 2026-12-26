@@ -93,7 +93,6 @@ export function PetOverlayCanvas({ engine, settings, controllerRef, onTelemetry,
       scrollAccum: 0,
       lastTime: performance.now(),
       startedAt: performance.now(),
-      lastAtlasVersion: 0,
       lastTelemetryAt: 0,
       scriptedUntil: 0,
       scriptedMode: null as null | 'scroll' | 'sweep' | 'yarn',
@@ -270,12 +269,6 @@ export function PetOverlayCanvas({ engine, settings, controllerRef, onTelemetry,
         dpr,
         s.replaceCursor,
       );
-
-      if (out.atlasVersion !== state.lastAtlasVersion) {
-        state.lastAtlasVersion = out.atlasVersion;
-        const atlas = engine.getCurrentAtlas(out.atlasW, out.atlasH, out.atlasLevels);
-        renderer.uploadAtlas(atlas);
-      }
 
       if (out.soundStop) {
         sound.stop();

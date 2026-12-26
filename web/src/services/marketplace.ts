@@ -1,5 +1,5 @@
 import { SEED_PETS } from '../data/seedPets';
-import { buildPetZip, bytesToBase64, sanitizeSlug, triggerBlobDownload } from '../engine/petPacker';
+import { buildPetZip, sanitizeSlug, triggerBlobDownload } from '../engine/petPacker';
 import type { MarketplacePet, PetKind } from '../types/pet';
 
 const LOCAL_PETS_KEY = 'cat-cursor.local-pets.v1';
@@ -114,10 +114,7 @@ export interface PublishPetPayload {
   nestStyle: string;
   gait: string;
   actionsCount: number;
-  tomlText?: string;
-  sheetJson?: string;
-  sheetFilename?: string;
-  sheetBytes?: Uint8Array;
+  tomlText: string;
   previewDataUrl?: string | null;
 }
 
@@ -128,7 +125,6 @@ export async function publishMarketplacePet(
   const slug = sanitizeSlug(payload.slug || payload.name);
 
   if (cloudEnabled) {
-    const sheetBase64 = payload.sheetBytes ? bytesToBase64(payload.sheetBytes) : undefined;
     const res = await fetch('/api/pets', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -143,9 +139,6 @@ export async function publishMarketplacePet(
         gait: payload.gait,
         actionsCount: payload.actionsCount,
         tomlText: payload.tomlText,
-        sheetJson: payload.sheetJson,
-        sheetFilename: payload.sheetFilename,
-        sheetBase64,
         previewBase64: payload.previewDataUrl ?? undefined,
       }),
     });
@@ -158,10 +151,6 @@ export async function publishMarketplacePet(
 
   // Local instant preview mode (before Supabase is linked on Vercel)
   const id = `${slug}-${Date.now().toString(36).slice(-4)}`;
-  const sheetDataUrl =
-    payload.sheetBytes && payload.kind === 'sheet'
-      ? `data:image/png;base64,${bytesToBase64(payload.sheetBytes)}`
-      : undefined;
 
   const localPet: MarketplacePet = {
     id,
@@ -175,9 +164,6 @@ export async function publishMarketplacePet(
     gait: payload.gait,
     actionsCount: payload.actionsCount,
     tomlText: payload.tomlText,
-    sheetJson: payload.sheetJson,
-    sheetFilename: payload.sheetFilename,
-    sheetDataUrl,
     previewUrl: payload.previewDataUrl ?? undefined,
     likes: 1,
     downloads: 0,
@@ -316,7 +302,6 @@ export interface UpdatePetPayload {
   gait?: string;
   actionsCount?: number;
   tomlText?: string;
-  sheetJson?: string;
   previewBase64?: string | null;
 }
 
@@ -339,7 +324,6 @@ export async function updateMarketplacePet(
         gait: patch.gait,
         actionsCount: patch.actionsCount,
         tomlText: patch.tomlText,
-        sheetJson: patch.sheetJson,
         previewBase64: patch.previewBase64 ?? undefined,
       }),
     });
@@ -363,7 +347,6 @@ export async function updateMarketplacePet(
     gait: patch.gait || pet.gait,
     actionsCount: patch.actionsCount ?? pet.actionsCount,
     tomlText: patch.tomlText ?? pet.tomlText,
-    sheetJson: patch.sheetJson ?? pet.sheetJson,
     previewUrl: patch.previewBase64 ?? pet.previewUrl,
   };
   const nextList = readLocalPets().map((item) => (item.id === pet.id ? updated : item));

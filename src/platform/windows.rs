@@ -14,7 +14,7 @@ use std::{
     thread,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{CreateBitmap, DeleteObject, MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
     System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE},
     System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
@@ -34,12 +34,12 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             CURSORINFO, CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyCursor, DispatchMessageW, GA_ROOT,
-            GWL_EXSTYLE, GetAncestor, GetCursorInfo, GetCursorPos, GetIconInfo, GetMessageW, GetSystemMetrics,
-            GetWindowLongPtrW, HCURSOR, HWND_MESSAGE, HWND_TOPMOST, ICONINFO, IDC_APPSTARTING, IDC_ARROW, IDC_WAIT,
-            LoadCursorW, MSG, OCR_APPSTARTING, OCR_NORMAL, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, RegisterClassW,
-            SM_SWAPBUTTON, SPI_SETCURSORS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetSystemCursor, SetWindowLongPtrW,
-            SetWindowPos, SystemParametersInfoW, WM_INPUT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-            WindowFromPoint,
+            GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorInfo, GetCursorPos, GetIconInfo, GetMessageW,
+            GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HCURSOR, HWND_MESSAGE, HWND_TOPMOST, ICONINFO,
+            IDC_APPSTARTING, IDC_ARROW, IDC_WAIT, LoadCursorW, MSG, OCR_APPSTARTING, OCR_NORMAL, RI_MOUSE_HWHEEL,
+            RI_MOUSE_WHEEL, RegisterClassW, SM_SWAPBUTTON, SPI_SETCURSORS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SetSystemCursor, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_INPUT, WNDCLASSW, WS_CAPTION,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
         },
     },
 };
@@ -182,6 +182,70 @@ pub fn pointer() -> Option<DVec2> {
     let mut at = POINT { x: 0, y: 0 };
     // SAFETY: the pointer is to a live POINT.
     (unsafe { GetCursorPos(&mut at) } != 0).then(|| dvec2(at.x.into(), at.y.into()))
+}
+
+fn is_menu_class(class: &str) -> bool {
+    matches!(
+        class,
+        "#32768"
+            | "PopupHost"
+            | "Xaml_WindowedPopupClass"
+            | "Microsoft.UI.Content.PopupWindowSiteBridge"
+            | "DropDown"
+            | "MenuSite"
+            | "Net UI Tool Window"
+            | "MSO_CommandBarPopup"
+            | "MozillaDropShadowWindowClass"
+            | "Qt5QWindowPopupDropShadowSaveBits"
+            | "Qt6QWindowPopupDropShadowSaveBits"
+    )
+}
+
+fn window_class(hwnd: HWND) -> Option<String> {
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 128];
+    // SAFETY: `buf` is valid for `buf.len()` u16 elements.
+    let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    (len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// Whether `at` (in physical desktop pixels) currently hovers a context menu,
+/// submenu, or popup dropdown menu.
+pub fn over_menu(at: DVec2) -> bool {
+    let point = POINT { x: at.x as i32, y: at.y as i32 };
+    // SAFETY: `WindowFromPoint` and `GetAncestor` accept plain values and handle stale HWNDs safely.
+    let hwnd = unsafe { WindowFromPoint(point) };
+    if hwnd.is_null() {
+        return false;
+    }
+    if window_class(hwnd).is_some_and(|c| is_menu_class(&c)) {
+        return true;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let target = if root.is_null() { hwnd } else { root };
+    let Some(class) = window_class(target) else { return false };
+    if is_menu_class(&class) {
+        return true;
+    }
+    // Chromium / Edge / Electron custom context menus use topmost borderless popup windows.
+    if matches!(class.as_str(), "Chrome_WidgetWin_1" | "Chrome_WidgetWin_2") {
+        // SAFETY: `target` is a valid HWND from `WindowFromPoint`/`GetAncestor`.
+        unsafe {
+            let style = GetWindowLongPtrW(target, GWL_STYLE) as u32;
+            let ex_style = GetWindowLongPtrW(target, GWL_EXSTYLE) as u32;
+            if (style & WS_POPUP) != 0 && (style & WS_CAPTION) == 0 && (ex_style & WS_EX_TOPMOST) != 0 {
+                let mut rect: RECT = std::mem::zeroed();
+                if GetWindowRect(target, &mut rect) != 0 {
+                    let w = rect.right - rect.left;
+                    let h = rect.bottom - rect.top;
+                    return w >= 24 && h >= 16 && !(w >= 1400 && h >= 900);
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Signed scroll wheel delta in hundredths of a web-like pixel.
@@ -488,5 +552,20 @@ impl Arrow {
 impl Drop for Arrow {
     fn drop(&mut self) {
         self.show();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_standard_and_modern_menu_window_classes() {
+        for class in ["#32768", "PopupHost", "Xaml_WindowedPopupClass", "MozillaDropShadowWindowClass"] {
+            assert!(is_menu_class(class), "{class}");
+        }
+        for other in ["", "CabinetWClass", "Notepad", "Chrome_WidgetWin_1"] {
+            assert!(!is_menu_class(other), "{other}");
+        }
     }
 }

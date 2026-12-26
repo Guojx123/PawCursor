@@ -22,11 +22,8 @@ impl Cat {
         }
         if self.dragging {
             let paws = (self.pose.paws[0] + self.pose.paws[1]) * 0.5;
-            let height = self.manner.grip.map_or(10. + paws.y.max(0.) * 0.55, |pt| (-pt.y - 9.).max(0.));
-            let grip = self
-                .manner
-                .grip
-                .map_or_else(|| to_screen(self.world_ground(paws) - self.at, 0.), |pt| pt + vec2(0., height + 9.));
+            let height = 10. + paws.y.max(0.) * 0.55;
+            let grip = to_screen(self.world_ground(paws) - self.at, 0.);
             let native = self.native(Trigger::Drag);
             let yarn = self.yarn.get_or_insert(Yarn { ground: grip, ..Default::default() });
             let step = (grip - yarn.ground) * (1.0 - (-32.0 * dt).exp());

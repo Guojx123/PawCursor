@@ -95,9 +95,8 @@ jobs:
               "$app/Contents/MacOS/cat-cursor" --check black
             fi
 
-            ln -s /Applications "${stage}/Applications"
             local dmg="release/PawCursor-macos-${arch}.dmg"
-            hdiutil create -volname "PawCursor" -srcfolder "$stage" -ov -format UDZO "$dmg"
+            ./scripts/build-dmg.sh "$app" "$dmg" "PawCursor"
             ls -lh "$dmg"
           }
 

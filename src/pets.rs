@@ -2,7 +2,7 @@
 //! into the pets folder next to the settings.
 
 use crate::settings;
-use cat_cursor::pet::{self, BUILT_IN, Look, Pet, RIG_FILE, SHEET_FILE};
+use cat_cursor::pet::{self, BUILT_IN, Pet, RIG_FILE};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -86,25 +86,9 @@ pub fn install(from: &Path, folder: &Path) -> Result<(String, bool), String> {
     }
     let copy = || -> io::Result<()> {
         fs::create_dir_all(&to)?;
-        // A pet that is on screen reads its files at any moment, so each of
-        // them appears whole, and the one that names the others comes last.
-        let place = |name: &str| {
-            let half = to.join(".installing");
-            fs::copy(from.join(name), &half)?;
-            fs::rename(&half, to.join(name))
-        };
-        match &pet.look {
-            Look::Rig(_) => place(RIG_FILE),
-            Look::Sheet(atlas) => {
-                place(&atlas.file)?;
-                place(SHEET_FILE)?;
-                // It would go before the sheet.
-                fs::remove_file(to.join(RIG_FILE)).or_else(|e| match e.kind() {
-                    io::ErrorKind::NotFound => Ok(()),
-                    _ => Err(e),
-                })
-            }
-        }
+        let half = to.join(".installing");
+        fs::copy(from.join(RIG_FILE), &half)?;
+        fs::rename(&half, to.join(RIG_FILE))
     };
     copy().map_err(|e| format!("cannot write to {}: {e}", to.display()))?;
     Ok((pet.id, there))

@@ -1,0 +1,115 @@
+format = 2
+morphology = "avian"
+name = "小蓝鸟"
+author = "PawCursor"
+description = "A plump sky-blue songbird that hops on the desk and takes flight when chasing the cursor."
+voice = "CHIRP!"
+
+[colors]
+fur = "#4FA3E3"
+head = "#4396D8"
+belly = "#F6F1E5"
+wings = "#2E75B6"
+tail = "#2B6DA8"
+tail_tip = "#1F4F7E"
+beak = "#F4AC3D"
+paws = "#E8923A"
+line = "#1E4B76"
+eye = "#1B2432"
+pupil = "#090D14"
+lid = "#1E4B76"
+
+[shape]
+head_width = 1.04
+head_height = 1.02
+belly = 1.08
+chest = 1.04
+leg_length = 0.92
+leg_width = 0.95
+
+[ears]
+shape = "none"
+
+[wings]
+style = "feathered"
+span = 1.08
+width = 1.04
+
+[beak]
+style = "short"
+length = 1.0
+width = 1.0
+
+[tail]
+style = "fan"
+length = 1.05
+
+[eyes]
+size = 0.96
+spread = 1.12
+up = 3
+
+[habits]
+sit_after = 6
+lie_after = 14
+sleep_after = 36
+
+[nest]
+style = "basket"
+outer = "#B8854C"
+inner = "#E9D9B8"
+accent = "#69B578"
+badge = "flower"
+
+# Cute head crest feathers.
+[[parts]]
+on = "head"
+from = [0, 14.5, 2]
+to = [0, 21.5, -3]
+radius = 3.2
+radius_to = 1.2
+color = "#2E75B6"
+
+[[parts]]
+on = "head"
+from = [0, 14.0, -1]
+to = [0, 19.5, -7]
+radius = 2.6
+radius_to = 1.0
+color = "#4396D8"
+
+# Rosy songbird cheeks.
+[[marks]]
+on = "head"
+shape = "oval"
+at = [48, -12]
+size = [4.0, 2.6]
+color = "#FF99AA"
+opacity = 0.78
+mirror = true
+
+# Right click: cheerful chirp with fluttering wings!
+[[actions]]
+on = "right_click"
+seconds = 0.68
+say = "CHIRP!"
+effect = "notes"
+
+[actions.tracks]
+mouth = [[0, 0], [0.22, 1], [0.58, 0.9], [0.85, 0], [1, 0]]
+head_pitch = [[0, 0], [0.25, -20], [0.65, -16], [1, 0]]
+wing_flap = [[0, 0], [0.25, 42], [0.52, -10], [0.75, 36], [1, 0]]
+tail_lift = [[0, 0], [0.35, 26], [1, 0]]
+eye_happy = [[0, 0], [0.18, 1], [0.78, 1], [1, 0]]
+
+# Gentle shake: joyful hover flutter with hearts!
+[[actions]]
+on = "shake"
+seconds = 1.25
+effect = "hearts"
+
+[actions.tracks]
+jump = [[0, 0], [0.2, 18], [0.5, 24], [0.8, 16], [1, 0]]
+wing_flap = [[0, 0], [0.18, 54], [0.34, -24], [0.52, 54], [0.68, -24], [0.84, 48], [1, 0]]
+wing_sweep = [[0, 0], [0.2, 24], [0.8, 24], [1, 0]]
+eye_happy = [[0, 0], [0.1, 1], [0.9, 1], [1, 0]]

@@ -22,40 +22,19 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** Fetches the image bytes of a spritesheet pet (from data URL or remote Storage URL). */
-export async function loadPetSheetBytes(pet: MarketplacePet): Promise<Uint8Array | null> {
-  if (pet.sheetDataUrl) {
-    return dataUrlToBytes(pet.sheetDataUrl);
-  }
-  if (pet.sheetUrl) {
-    const res = await fetch(pet.sheetUrl);
-    if (!res.ok) throw new Error(`Failed to fetch spritesheet (${res.status})`);
-    return new Uint8Array(await res.arrayBuffer());
-  }
-  return null;
-}
-
 /**
- * Builds a ready-to-install Cat Cursor pet folder inside a `.zip` archive:
- *   `<slug>/pet.toml`   (rig pack)
- *   `<slug>/pet.json` + `<slug>/<spritesheetPath>`   (sprite pack)
- * Drop the unzipped folder into macOS/Windows Cat Cursor pets folder!
+ * Builds a ready-to-install PawCursor pet folder inside a `.zip` archive:
+ *   `<slug>/pet.toml`
+ * Drop the unzipped folder into macOS/Windows/Linux pets folder!
  */
 export async function buildPetZip(pet: MarketplacePet): Promise<Blob> {
   const folder = sanitizeSlug(pet.slug || pet.id || 'custom-pet');
   const entries: Record<string, Uint8Array> = {};
 
-  if (pet.kind === 'rig' && pet.tomlText) {
+  if (pet.tomlText) {
     entries[`${folder}/pet.toml`] = strToU8(pet.tomlText);
-  } else if (pet.kind === 'sheet' && pet.sheetJson) {
-    const filename = pet.sheetFilename || extractSheetFilename(pet.sheetJson) || 'spritesheet.png';
-    entries[`${folder}/pet.json`] = strToU8(pet.sheetJson);
-    const bytes = await loadPetSheetBytes(pet);
-    if (bytes) {
-      entries[`${folder}/${filename}`] = bytes;
-    }
   } else {
-    throw new Error('Missing pet payload');
+    throw new Error('Missing pet.toml payload');
   }
 
   const readme = [
@@ -86,14 +65,10 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
 
 export interface UnpackedUpload {
   idHint: string;
-  kind: 'rig' | 'sheet';
-  tomlText?: string;
-  sheetJson?: string;
-  sheetFilename?: string;
-  sheetBytes?: Uint8Array;
+  tomlText: string;
 }
 
-/** Reads dropped files (.toml, .json + .png/.webp, or a .zip archive) into a pet pack. */
+/** Reads dropped files (.toml or a .zip archive containing pet.toml) into a pet pack. */
 export async function unpackDroppedFiles(files: FileList | File[]): Promise<UnpackedUpload> {
   const list = Array.from(files);
   if (list.length === 0) throw new Error('No files selected');
@@ -109,31 +84,10 @@ export async function unpackDroppedFiles(files: FileList | File[]): Promise<Unpa
       const folder = folderFromZipPath(tomlPath, zipFile.name);
       return {
         idHint: folder,
-        kind: 'rig',
         tomlText: new TextDecoder().decode(entries[tomlPath]),
       };
     }
-    const jsonPath = paths.find((p) => p.toLowerCase().endsWith('pet.json'));
-    if (jsonPath) {
-      const folder = folderFromZipPath(jsonPath, zipFile.name);
-      const sheetJson = new TextDecoder().decode(entries[jsonPath]);
-      const expectedName = extractSheetFilename(sheetJson);
-      const imgPath =
-        paths.find((p) => expectedName && p.endsWith(`/${expectedName}`)) ||
-        paths.find((p) => expectedName && p === expectedName) ||
-        paths.find((p) => /\.(png|webp)$/i.test(p));
-      if (!imgPath) {
-        throw new Error(`pet.json requires ${expectedName || 'a PNG/WebP spritesheet'} inside the zip`);
-      }
-      return {
-        idHint: folder,
-        kind: 'sheet',
-        sheetJson,
-        sheetFilename: imgPath.split('/').pop() || expectedName || 'spritesheet.png',
-        sheetBytes: entries[imgPath],
-      };
-    }
-    throw new Error('Zip archive does not contain pet.toml or pet.json');
+    throw new Error('Zip archive does not contain pet.toml');
   }
 
   // Case 2: direct pet.toml file
@@ -143,42 +97,17 @@ export async function unpackDroppedFiles(files: FileList | File[]): Promise<Unpa
     const idHint = rel ? sanitizeSlug(rel.split('/')[0]) : sanitizeSlug(tomlFile.name.replace(/\.toml$/i, ''));
     return {
       idHint: idHint === 'pet' ? 'my-pet' : idHint,
-      kind: 'rig',
       tomlText: await tomlFile.text(),
     };
   }
 
-  // Case 3: pet.json + PNG/WebP image
-  const jsonFile = list.find((f) => f.name.toLowerCase().endsWith('.json'));
-  const imgFile = list.find((f) => /\.(png|webp)$/i.test(f.name));
-  if (jsonFile && imgFile) {
-    const rel = (jsonFile as File & { webkitRelativePath?: string }).webkitRelativePath || '';
-    const idHint = rel ? sanitizeSlug(rel.split('/')[0]) : 'my-sprite-pet';
-    return {
-      idHint,
-      kind: 'sheet',
-      sheetJson: await jsonFile.text(),
-      sheetFilename: imgFile.name,
-      sheetBytes: new Uint8Array(await imgFile.arrayBuffer()),
-    };
-  }
-
-  throw new Error('Please upload pet.toml, a .zip pet pack, or both pet.json and its PNG/WebP spritesheet.');
+  throw new Error('Please upload pet.toml or a .zip archive containing pet.toml.');
 }
 
 function folderFromZipPath(entryPath: string, zipName: string): string {
   const parts = entryPath.split('/').filter(Boolean);
   if (parts.length >= 2) return sanitizeSlug(parts[parts.length - 2]);
   return sanitizeSlug(zipName.replace(/\.zip$/i, ''));
-}
-
-export function extractSheetFilename(jsonText: string): string | null {
-  try {
-    const parsed = JSON.parse(jsonText) as { spritesheetPath?: string };
-    return typeof parsed.spritesheetPath === 'string' ? parsed.spritesheetPath : null;
-  } catch {
-    return null;
-  }
 }
 
 export function sanitizeSlug(raw: string): string {

@@ -60,6 +60,12 @@ pub struct Pose {
     pub tail_curl_side: f32,
     pub tail_wave: f32,
 
+    /// Wing flap (vertical angle) and sweep (fore/aft fold) for winged/fin morphologies.
+    pub wing_flap: [f32; 2],
+    pub wing_sweep: [f32; 2],
+    /// Secondary elastic horizontal shear `(left, forward)` for soft/blob/chubby bodies.
+    pub wobble: Vec2,
+
     /// Gaze pupil offset (`look.x` right/left, `look.y` up/down) and eyelids.
     pub look: Vec2,
     pub eye_delta: [f32; 2],
@@ -95,6 +101,9 @@ impl Default for Pose {
             tail_side: 0.0,
             tail_curl_side: 0.0,
             tail_wave: 0.0,
+            wing_flap: [0.0; 2],
+            wing_sweep: [0.0; 2],
+            wobble: Vec2::ZERO,
             look: Vec2::ZERO,
             eye_delta: [0.; 2],
             eye_open: 1.0,
@@ -173,6 +182,9 @@ fn springs() -> (Pose, Pose) {
         tail_side: 12.0,
         tail_curl_side: 10.0,
         tail_wave: 10.0,
+        wing_flap: [28.0; 2],
+        wing_sweep: [22.0; 2],
+        wobble: Vec2::splat(18.0),
         look: Vec2::splat(26.0),
         eye_delta: [34.; 2],
         eye_open: 34.0,
@@ -202,6 +214,9 @@ fn springs() -> (Pose, Pose) {
         tail_side: 0.50,
         tail_curl_side: 0.46,
         tail_wave: 0.70,
+        wing_flap: [0.52; 2],
+        wing_sweep: [0.64; 2],
+        wobble: Vec2::splat(0.36),
         look: Vec2::splat(0.82),
         eye_delta: [0.85; 2],
         eye_open: 0.85,

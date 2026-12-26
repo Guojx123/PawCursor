@@ -13,7 +13,6 @@ use cat_cursor::{
     pet::Pet,
     render::{Canvas, Drawn, Renderer, unmultiply},
     signals::{Shake, ShakeDetector},
-    sprite::Player,
 };
 use glam::{DVec2, Vec2, dvec2};
 use std::{
@@ -36,6 +35,10 @@ const UNIT: f64 = 0.9;
 const DOT_HALF_SIZE: f32 = 7.0;
 const NEST_HALF_SIZE: f32 = 72.0;
 const CURSOR_CHECK: Duration = Duration::from_millis(120);
+/// Scale factor applied smoothly when the pointer hovers a popup/context menu.
+const MENU_SCALE: f64 = 0.58;
+/// How often to check whether the pointer is over a popup menu.
+const MENU_CHECK: Duration = Duration::from_millis(50);
 /// Other topmost windows, such as tooltips, come up over the cat.
 const ON_TOP_CHECK: Duration = Duration::from_millis(250);
 
@@ -126,20 +129,35 @@ impl Stage {
 
     /// Draws `figure` with its origin `at` on the desktop.
     fn draw(&mut self, renderer: &Renderer, figure: &Figure, at: DVec2, anchor: Vec2, unit: f64) -> Drawn {
+        self.draw_scaled(renderer, figure, at, anchor, unit, unit)
+    }
+
+    /// Draws `figure` at `draw_unit` inside a window sized for `stage_unit`, so
+    /// temporary visual scaling (such as shrinking over popup menus) never resizes
+    /// the OS window or recreates the GPU swapchain.
+    fn draw_scaled(
+        &mut self,
+        renderer: &Renderer,
+        figure: &Figure,
+        at: DVec2,
+        anchor: Vec2,
+        stage_unit: f64,
+        draw_unit: f64,
+    ) -> Drawn {
         let pixels = platform::pixels(&self.window);
-        let side = self.side(unit);
+        let side = self.side(stage_unit);
         if self.window.inner_size().width != side {
             let _ = self.window.request_inner_size(PhysicalSize::new(side, side));
         }
         renderer.resize(&mut self.canvas, side);
         // Windows sit on whole pixels; the figure makes up for the rest.
-        let exact = (at - anchor.as_dvec2() * unit) * pixels;
+        let exact = (at - anchor.as_dvec2() * stage_unit) * pixels;
         let corner = exact.floor();
-        let origin = (exact - corner).as_vec2() + anchor * (unit * pixels) as f32;
+        let origin = (exact - corner).as_vec2() + anchor * (stage_unit * pixels) as f32;
         let next_corner = corner / pixels;
         let moved_window = self.last_corner != Some(next_corner);
         let window = &self.window;
-        let drawn = renderer.draw(&mut self.canvas, figure, origin, (unit * pixels) as f32, || {
+        let drawn = renderer.draw(&mut self.canvas, figure, origin, (draw_unit * pixels) as f32, || {
             if moved_window {
                 window.set_outer_position(desktop(next_corner));
             }
@@ -224,8 +242,6 @@ struct Scene {
     shakes: ShakeDetector,
     sounds: crate::sound::Sounds,
     cat: Cat,
-    /// Which frame of a sprite sheet shows what the cat does.
-    player: Player,
     /// Desktop units a point takes where the pointer is, and a cat unit.
     scale: f64,
     unit: f64,
@@ -237,6 +253,10 @@ struct Scene {
     /// The side the dot was last drawn with.
     dot_drawn: Option<u32>,
     dot_wanted: bool,
+    over_menu: bool,
+    menu_scale: f64,
+    menu_checked: Instant,
+    last_buttons: [bool; 3],
     cursor_checked: Instant,
     on_top_checked: Instant,
     drawn: Instant,
@@ -326,9 +346,7 @@ impl App {
             Some(Stage { window, canvas, half: DOT_HALF_SIZE, shown: false, last_corner: None })
         };
 
-        renderer.set_atlas(self.pet.atlas());
         let tray = Tray::new(&mut renderer, &self.settings, self.pets.entries(), &self.pet)?;
-        self.pet.drop_images();
         let pointer = self.pointer().unwrap_or(dvec2(400.0, 400.0));
         let scale = platform::scale_at(pointer);
         let unit = scale * self.unit();
@@ -353,7 +371,6 @@ impl App {
             shakes: ShakeDetector::default(),
             sounds: Default::default(),
             cat,
-            player: Player::default(),
             scale,
             unit,
             pointer,
@@ -362,6 +379,10 @@ impl App {
             nest_drawn: None,
             dot_drawn: None,
             dot_wanted: false,
+            over_menu: false,
+            menu_scale: 1.0,
+            menu_checked: now - MENU_CHECK,
+            last_buttons: [false; 3],
             cursor_checked: now - CURSOR_CHECK,
             on_top_checked: now,
             drawn: now - Duration::from_secs(1),
@@ -385,14 +406,11 @@ impl App {
     /// cannot be read.
     fn wear(&mut self, id: &str) {
         let Some(scene) = &mut self.scene else { return };
-        let Ok(mut pet) = pets::open(id) else { return };
-        scene.renderer.set_atlas(pet.atlas());
+        let Ok(pet) = pets::open(id) else { return };
         scene.cat.set_manner(pet.manner.clone());
-        scene.player = Player::default();
         scene.sounds = Default::default();
         // The old icon does until the next start.
         let _ = scene.tray.set_pet(&mut scene.renderer, &pet);
-        pet.drop_images();
         self.pet = pet;
         scene.nest_drawn = None;
         scene.drawn = self.started;
@@ -466,6 +484,8 @@ impl App {
             scene.cat_stage.show(false);
             scene.nest_stage.show(false);
             scene.nest_drawn = None;
+            scene.over_menu = false;
+            scene.menu_scale = 1.0;
             if let Some(stage) = &mut scene.dot_stage {
                 stage.show(false);
             }
@@ -532,7 +552,6 @@ impl App {
         };
         scene.cat.yarn_enabled = self.settings.yarn;
         scene.cat.update(dt, input);
-        scene.player.step(&scene.cat, dt);
         scene.sounds.update(&scene.cat, dt, input.volume.is_some(), self.settings.sound && !self.options.demo);
 
         // Animate the corner cat bed smoothly on appear/disappear; redraw 0 frames/s once settled!
@@ -579,17 +598,38 @@ impl App {
             scene.nest_drawn = None;
         }
 
+        let buttons_changed = signals.buttons != scene.last_buttons;
+        scene.last_buttons = signals.buttons;
+        if self.options.demo || scene.cat.is_resting_in_nest() {
+            scene.over_menu = false;
+        } else if buttons_changed || now - scene.menu_checked >= MENU_CHECK {
+            scene.menu_checked = now;
+            scene.over_menu = platform::over_menu(scene.pointer);
+        }
+        let (menu_scale, menu_animating) = step_menu_scale(scene.menu_scale, scene.over_menu, dt);
+        scene.menu_scale = menu_scale;
+
         // Cap the cat Metal overlay at 60 Hz so ProMotion 120 Hz web scrolling (e.g. Chrome)
         // never competes with 120 fps transparent WindowServer overlay commits.
         let cat_fps = scene.refresh.min(60.0);
-        let every = match scene.cat.activity() {
-            Activity::Moving | Activity::Settling => 1.0 / cat_fps,
-            Activity::Idle => 1.0 / 30.0,
-            Activity::Asleep => 1.0 / 12.0,
+        let every = if menu_animating {
+            1.0 / cat_fps
+        } else {
+            match scene.cat.activity() {
+                Activity::Moving | Activity::Settling => 1.0 / cat_fps,
+                Activity::Idle => 1.0 / 30.0,
+                Activity::Asleep => 1.0 / 12.0,
+            }
         };
         let since = (now - scene.drawn).as_secs_f64();
         let fast_follow = pointer_moved && !scene.cat.is_resting_in_nest() && scene.cat.speed > 360.0;
-        let at = scene.cat.screen().as_dvec2() * scene.unit;
+        let at_full = scene.cat.screen().as_dvec2() * scene.unit;
+        let at = if scene.cat.is_resting_in_nest() {
+            at_full
+        } else {
+            scaled_cat_position(scene.pointer, at_full, scene.menu_scale)
+        };
+        let draw_unit = scene.unit * scene.menu_scale;
         let redraw = since >= every || !scene.cat_stage.shown;
         // On high-refresh displays, move the last rendered pose between
         // animation frames. Also position before showing an occluded surface.
@@ -600,8 +640,8 @@ impl App {
             scene.cat_stage.show(true);
         }
         if redraw {
-            let figure = self.pet.figure(&scene.cat, &scene.player);
-            let drawn = scene.cat_stage.draw(&scene.renderer, &figure, at, ANCHOR, scene.unit);
+            let figure = self.pet.figure(&scene.cat);
+            let drawn = scene.cat_stage.draw_scaled(&scene.renderer, &figure, at, ANCHOR, scene.unit, draw_unit);
             if drawn == Drawn::Yes {
                 if scene.cat.activity() == Activity::Moving && since < 0.5 {
                     self.gaps.extend(self.options.demo.then_some(since));
@@ -611,6 +651,8 @@ impl App {
         }
         let wait = if fast_follow || (pointer_moved && scene.dot_wanted) {
             1.0 / scene.refresh.min(120.0)
+        } else if menu_animating {
+            1.0 / cat_fps
         } else if pointer_moved && scene.cat.is_resting_in_nest() {
             // Poll pointer smoothly at 60 Hz while moving in rest mode so wake-up swipes feel instant,
             // while the sleeping cat itself still only redraws at 12 fps.
@@ -643,6 +685,23 @@ impl App {
 
 fn nest_request(command: Option<bool>, shake: Option<Shake>, cat: &Cat) -> Option<bool> {
     command.or_else(|| (shake == Some(Shake::Nest)).then(|| !cat.is_resting_in_nest()))
+}
+
+fn step_menu_scale(current: f64, over_menu: bool, dt: f32) -> (f64, bool) {
+    let goal = if over_menu { MENU_SCALE } else { 1.0 };
+    let dt = f64::from(dt.clamp(0.0, 0.25));
+    let mut next = goal + (current - goal) * (-14.0 * dt).exp();
+    let animating = (next - goal).abs() >= 0.002;
+    if !animating {
+        next = goal;
+    }
+    (next, animating)
+}
+
+/// Scales the cat's stand-off offset around the pointer so paw slaps still land
+/// on the pointer dot when the cat shrinks over a popup menu.
+fn scaled_cat_position(pointer: DVec2, cat_at: DVec2, scale: f64) -> DVec2 {
+    pointer + (cat_at - pointer) * scale
 }
 
 impl Scene {
@@ -783,5 +842,31 @@ mod tests {
         );
         let options = Options { pet: Some("fox".into()), ..Default::default() };
         assert_eq!(options.over(&saved).pet, "fox");
+    }
+
+    #[test]
+    fn menu_scale_shrinks_and_restores_smoothly_around_pointer() {
+        let mut scale = 1.0;
+        let mut animating = false;
+        for _ in 0..40 {
+            (scale, animating) = step_menu_scale(scale, true, 1.0 / 60.0);
+        }
+        assert!(!animating);
+        assert!((scale - MENU_SCALE).abs() < 1e-6);
+
+        // Paw reach in cat units lands exactly on the pointer dot after scaling.
+        let pointer = dvec2(500.0, 300.0);
+        let unit = 0.9;
+        let cat_at = dvec2(500.0 - 36.0 * unit, 300.0);
+        let shrunk_at = scaled_cat_position(pointer, cat_at, scale);
+        let paw_offset_units = (pointer - cat_at) / unit;
+        let paw_tip = shrunk_at + paw_offset_units * (unit * scale);
+        assert!((paw_tip - pointer).length() < 1e-6);
+
+        for _ in 0..40 {
+            (scale, animating) = step_menu_scale(scale, false, 1.0 / 60.0);
+        }
+        assert!(!animating);
+        assert!((scale - 1.0).abs() < 1e-6);
     }
 }

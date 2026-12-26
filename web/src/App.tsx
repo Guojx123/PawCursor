@@ -23,7 +23,7 @@ import {
   type DownloadChannel,
 } from './config/downloads';
 import { SEED_PETS } from './data/seedPets';
-import { decodeTomlShareHash, loadPetSheetBytes } from './engine/petPacker';
+import { decodeTomlShareHash } from './engine/petPacker';
 import { WasmPetEngine } from './engine/wasmEngine';
 import { COPY, type Lang } from './i18n/translations';
 import {
@@ -106,7 +106,7 @@ export function App() {
 
   const activatePetInEngine = useCallback(
     async (eng: WasmPetEngine, pet: MarketplacePet) => {
-      if (pet.kind === 'rig' && pet.tomlText) {
+      if (pet.tomlText) {
         const res = eng.loadToml(pet.slug || pet.id, pet.tomlText);
         if (!res.ok) {
           showToast(res.error || 'Failed to load pet');
@@ -114,25 +114,6 @@ export function App() {
         }
         setActiveActions(res.actions || []);
         return true;
-      }
-      if (pet.kind === 'sheet' && pet.sheetJson) {
-        try {
-          const bytes = await loadPetSheetBytes(pet);
-          if (!bytes) {
-            showToast('Missing spritesheet image');
-            return false;
-          }
-          const res = eng.loadSheet(pet.slug || pet.id, pet.sheetJson, bytes);
-          if (!res.ok) {
-            showToast(res.error || 'Failed to load spritesheet');
-            return false;
-          }
-          setActiveActions(res.actions || []);
-          return true;
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : 'Failed to load spritesheet');
-          return false;
-        }
       }
       return false;
     },

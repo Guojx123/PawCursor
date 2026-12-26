@@ -1,7 +1,7 @@
 interface:
   display_name: "PawCursor Pet"
-  short_description: "为 PawCursor 桌面角色设计外形和个性动作，支持预览与安装。"
-  default_prompt: "用 $cat-cursor-pet 为 PawCursor 制作或修改桌面角色，让动作体现它的性格。"
+  short_description: "为 PawCursor 设计纯 2.5D 多形态骨骼动画宠物（pet.toml），支持校验、预览与安装。"
+  default_prompt: "用 $cat-cursor-pet 为 PawCursor 制作或修改 2.5D 骨骼动画宠物，选择合适的骨骼形态并设计联动交互动作。"
 
 policy:
   allow_implicit_invocation: false

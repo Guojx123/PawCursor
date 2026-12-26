@@ -5,7 +5,6 @@ use crate::figure::{ANCHOR, Figure, HALF_SIZE};
 use crate::pet::{Manner, Pet, Trigger};
 use crate::render::{Error, Renderer};
 use crate::signals::Shake;
-use crate::sprite::Player;
 use crate::volume::{Change, Volume};
 use glam::{Vec2, vec2};
 use std::{f32::consts::PI, fs::File, io, path::Path, sync::Arc};
@@ -64,7 +63,6 @@ pub fn is_cut_off(image: &[u8], side: u32) -> bool {
 #[derive(Clone)]
 pub struct Actor {
     pub cat: Cat,
-    pub player: Player,
     pub input: Input,
 }
 
@@ -72,12 +70,11 @@ impl Actor {
     fn new(manner: &Arc<Manner>) -> Self {
         let mut cat = Cat::new(Vec2::ZERO);
         cat.set_manner(manner.clone());
-        Actor { cat, player: Player::default(), input: Input::at(Vec2::ZERO) }
+        Actor { cat, input: Input::at(Vec2::ZERO) }
     }
 
     fn step(&mut self) {
         self.cat.update(DT, self.input);
-        self.player.step(&self.cat, DT);
         (self.input.shake, self.input.volume) = (None, None);
     }
 
@@ -256,7 +253,6 @@ pub struct Preview {
 const WIDTH: u32 = 1568;
 
 fn draw(renderer: &mut Renderer, pet: &Pet, rows: Vec<Vec<Tile>>, columns: &[u32]) -> Result<Preview, Error> {
-    renderer.set_atlas(pet.atlas());
     let height = columns.iter().map(|c| WIDTH / c).sum();
     let mut sheet = Sheet::grey(WIDTH, height);
     let (mut legend, mut warnings) = (vec![], vec![]);
@@ -271,7 +267,7 @@ fn draw(renderer: &mut Renderer, pet: &Pet, rows: Vec<Vec<Tile>>, columns: &[u32
             }
             let cut_off = match content {
                 Content::Pet(actor) => {
-                    let figure = pet.figure(&actor.cat, &actor.player);
+                    let figure = pet.figure(&actor.cat);
                     if figure.overflowed {
                         warnings.push(format!("row {}, picture {} exceeded drawing limits", n + 1, x + 1));
                     }
@@ -288,7 +284,7 @@ fn draw(renderer: &mut Renderer, pet: &Pet, rows: Vec<Vec<Tile>>, columns: &[u32
                 }
                 Content::PetInNest(actor) => {
                     let bed = renderer.image(&pet.nest_figure(1.0), ANCHOR * unit, unit, side)?;
-                    let figure = pet.figure(&actor.cat, &actor.player);
+                    let figure = pet.figure(&actor.cat);
                     if figure.overflowed {
                         warnings.push(format!("row {}, picture {} exceeded drawing limits", n + 1, x + 1));
                     }
@@ -311,7 +307,6 @@ fn draw(renderer: &mut Renderer, pet: &Pet, rows: Vec<Vec<Tile>>, columns: &[u32
         legend.push(format!("row {}: {}", n + 1, names.join(", ").to_lowercase()));
         y += side;
     }
-    renderer.set_atlas(None);
     Ok(Preview { sheet, legend, warnings })
 }
 
@@ -350,24 +345,6 @@ pub fn preview(renderer: &mut Renderer, pet: &Pet, action: Option<usize>) -> Res
     let (large, small) = overview(&pet.manner);
     let columns: Vec<u32> = std::iter::once(4).chain(small.iter().map(|_| 8)).collect();
     draw(renderer, pet, std::iter::once(large).chain(small).collect(), &columns)
-}
-
-pub fn preview_clip(renderer: &mut Renderer, pet: &Pet, id: &str) -> Result<Preview, String> {
-    let lib = pet.manner.library.as_ref().ok_or("expected an extended atlas")?;
-    let clip = lib.animations.get(id).ok_or_else(|| format!("unknown animation {id}"))?;
-    let actor = Actor::settled(&pet.manner, 2.2, 0.5);
-    let mut rows = Vec::new();
-    for start in (0..clip.cells().len()).step_by(8) {
-        let mut row = Vec::new();
-        for i in start..(start + 8).min(clip.cells().len()) {
-            let mut a = actor.clone();
-            a.player.show_frame(lib, id, i);
-            row.push(tile("", a));
-        }
-        rows.push(row);
-    }
-    let columns = vec![8.min(clip.cells().len()) as u32; rows.len()];
-    draw(renderer, pet, rows, &columns).map_err(|e| e.to_string())
 }
 
 /// Close-up of `pet`'s nest, empty and with the pet curled asleep inside it.
@@ -430,7 +407,6 @@ pub fn simulate(pet: &Pet, scenario: &str) -> Result<String, String> {
             _ => {}
         }
         a.cat.update(1. / 60., a.input);
-        a.player.step(&a.cat, 1. / 60.);
         let c = &a.cat;
         let state = if c.is_settled_in_nest() {
             "in_nest"
@@ -457,13 +433,6 @@ pub fn simulate(pet: &Pet, scenario: &str) -> Result<String, String> {
         }
         for n in c.layer_indices() {
             label += &format!(" +{} {}", n + 1, pet.manner.actions[n].on.name());
-        }
-        if let Some(id) = a.player.clip_name() {
-            label += &format!(" clip {id}");
-        }
-        if let Some(atlas) = pet.atlas() {
-            let (uv, _) = atlas.frame(&a.player);
-            label += &format!(" row {}", uv[1] / 208.);
         }
         for on in Trigger::ALL {
             if c.fired(on) {

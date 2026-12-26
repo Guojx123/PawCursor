@@ -28,7 +28,7 @@ use x11rb::{
     connection::Connection,
     protocol::{
         Event, shape, xfixes, xinput,
-        xproto::{self, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, KeyButMask, StackMode},
+        xproto::{self, AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, KeyButMask, StackMode},
     },
     resource_manager,
     rust_connection::RustConnection,
@@ -115,6 +115,12 @@ struct X11State {
     conn: RustConnection,
     root: xproto::Window,
     has_xfixes: bool,
+    wm_window_type: u32,
+    menu_types: [u32; 3],
+}
+
+fn intern_atom(conn: &RustConnection, name: &[u8]) -> u32 {
+    conn.intern_atom(false, name).ok().and_then(|c| c.reply().ok()).map_or(0, |r| r.atom)
 }
 
 fn x11() -> Option<&'static X11State> {
@@ -127,7 +133,13 @@ fn x11() -> Option<&'static X11State> {
                 .ok()
                 .and_then(|cookie| cookie.reply().ok())
                 .is_some_and(|reply| reply.major_version >= 4);
-            Some(X11State { conn, root, has_xfixes })
+            let wm_window_type = intern_atom(&conn, b"_NET_WM_WINDOW_TYPE");
+            let menu_types = [
+                intern_atom(&conn, b"_NET_WM_WINDOW_TYPE_POPUP_MENU"),
+                intern_atom(&conn, b"_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"),
+                intern_atom(&conn, b"_NET_WM_WINDOW_TYPE_MENU"),
+            ];
+            Some(X11State { conn, root, has_xfixes, wm_window_type, menu_types })
         })
         .as_ref()
 }
@@ -179,6 +191,47 @@ pub fn pointer() -> Option<DVec2> {
     let state = x11()?;
     let reply = state.conn.query_pointer(state.root).ok()?.reply().ok()?;
     Some(dvec2(f64::from(reply.root_x), f64::from(reply.root_y)))
+}
+
+fn is_menu_window_type(atoms: &[u32], menu_types: [u32; 3]) -> bool {
+    atoms.iter().any(|&atom| atom != 0 && menu_types.contains(&atom))
+}
+
+fn window_is_menu(state: &X11State, win: xproto::Window) -> bool {
+    if win == 0 || state.wm_window_type == 0 {
+        return false;
+    }
+    let Some(reply) = state
+        .conn
+        .get_property(false, win, state.wm_window_type, u32::from(AtomEnum::ATOM), 0, 16)
+        .ok()
+        .and_then(|c| c.reply().ok())
+    else {
+        return false;
+    };
+    let Some(values) = reply.value32() else { return false };
+    let atoms: Vec<u32> = values.collect();
+    is_menu_window_type(&atoms, state.menu_types)
+}
+
+/// Whether the pointer currently hovers an X11 popup, dropdown, or context menu.
+pub fn over_menu(_at: DVec2) -> bool {
+    let Some(state) = x11() else { return false };
+    let Some(reply) = state.conn.query_pointer(state.root).ok().and_then(|c| c.reply().ok()) else {
+        return false;
+    };
+    if reply.child == 0 {
+        return false;
+    }
+    if window_is_menu(state, reply.child) {
+        return true;
+    }
+    if let Some(inner) = state.conn.query_pointer(reply.child).ok().and_then(|c| c.reply().ok())
+        && inner.child != 0
+    {
+        return window_is_menu(state, inner.child);
+    }
+    false
 }
 
 /// Desktop units a cat unit takes on the display `at` is on.
@@ -518,5 +571,15 @@ mod tests {
         assert_eq!(scale_from_dpi(144.0), Some(1.5));
         assert_eq!(scale_from_dpi(192.0), Some(2.0));
         assert_eq!(scale_from_dpi(0.0), None);
+    }
+
+    #[test]
+    fn matches_ewmh_menu_window_types() {
+        let menu_types = [101, 102, 103];
+        assert!(is_menu_window_type(&[101], menu_types));
+        assert!(is_menu_window_type(&[50, 102], menu_types));
+        assert!(is_menu_window_type(&[103], menu_types));
+        assert!(!is_menu_window_type(&[], menu_types));
+        assert!(!is_menu_window_type(&[0, 50, 99], menu_types));
     }
 }

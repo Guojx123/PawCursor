@@ -1,18 +1,27 @@
-//! Turns the cat's state into continuous analytic 2.5D SDF primitives
-//! (uneven tapered capsules, 3D skull ellipsoid, 3D rounded-pyramid ears),
+//! Turns a pet's state into continuous analytic 2.5D SDF primitives
+//! (uneven tapered capsules, 3D skull ellipsoid, 3D rounded-pyramid ears/wings/beaks),
 //! curved leaf tabby stripes, expressive eyes, and screen-space effects.
+
+mod morphologies;
 
 use crate::cat::{Cat, GROUND_Y, HEIGHT_Y, dir, to_screen, wrap};
 use crate::pet::{
-    self, Bone, Colors, EarShape, Hex, MAX_PART_COLORS, MarkShape, Nest, NestBadge, NestStyle, Rig, Surface,
+    self, ArmStyle, BeakStyle, Bone, EarShape, Hex, MAX_PART_COLORS, MarkShape, Morphology, Nest, NestBadge,
+    NestStyle, Rig, Surface, TailStyle, WingStyle,
 };
 use crate::pose::{self, Pose};
-use crate::sprite::{Atlas, Player};
 use glam::{Vec2, Vec3, vec2, vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-pub const MAX_PRIMS: usize = 72;
-pub const MAX_STROKES: usize = 192;
+pub const MAX_GROUPS: usize = 12;
+pub const MAX_PRIMS: usize = 80;
+pub const MAX_STROKES: usize = 176;
+
+pub const GRP_ACTIVE: u32 = 1;
+pub const GRP_HEAD_ATTACHED: u32 = 2;
+pub const GRP_TIP0_FADE: u32 = 4;
+pub const GRP_TIP1_FADE: u32 = 8;
+pub const GRP_OUTSIDE_SKULL: u32 = 16;
 
 /// Half the side of the square the cat is drawn in, and where in it the
 /// ground under its body sits.
@@ -40,15 +49,29 @@ enum Part {
     LegBL = 6,
     LegBR = 7,
     Tail = 8,
+    Beak = 9,
 }
 
 impl Part {
     const fn bit(self) -> u32 {
         1u32 << (self as u32)
     }
+
+    const fn color_group(self) -> usize {
+        match self {
+            Part::Body => 0,
+            Part::Skull => 1,
+            Part::EarL | Part::EarR => 2,
+            Part::LegFL | Part::LegFR => 4,
+            Part::LegBL | Part::LegBR => 6,
+            Part::Tail => 8,
+            Part::Beak => BEAK_COLOR,
+        }
+    }
 }
 
-/// Each part has a color group of its own number, and these come after them.
+/// Shared color group slots inside `Figure.tints[0..16]`.
+const BEAK_COLOR: usize = 3;
 const PAWS: usize = 9;
 const TAIL_TIP: usize = 10;
 const PART_COLORS: usize = 11;
@@ -115,14 +138,6 @@ impl Prim {
 
 type Color = [f32; 3];
 
-/// A cell of a sprite sheet and where it goes, as left, top, right and bottom.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Sprite {
-    /// In pixels of the sheet.
-    pub from: [f32; 4],
-    pub to: [f32; 4],
-}
-
 const AMBER: Color = [0.918, 0.718, 0.235];
 const STICKER: Color = [0.965, 0.965, 0.953]; // #F6F6F3
 const INK: Color = [0.07, 0.07, 0.08];
@@ -162,8 +177,10 @@ pub struct Figure {
     pub extras: bool,
     /// Whether the ears lie on the head, so that they need an edge there.
     pub loose_ears: bool,
-    /// Drawn instead of the primitives.
-    pub sprite: Option<Sprite>,
+    /// Per-group SDF union parameters: `(intra_k, fuse_k, out_bonus_scale, flags)`.
+    pub group_blend: [[f32; 4]; MAX_GROUPS],
+    /// Per-group inner crease parameters: `(strength, z_min, z_max, other_exclude_mask)`.
+    pub group_crease: [[f32; 4]; MAX_GROUPS],
 }
 
 /// Converts a world point `(world_x, world_y_ground, world_z_up)` into camera space
@@ -428,10 +445,10 @@ impl Trunk {
     }
 }
 
-/// Encodes the kind and the part, which is its own color group, into a single float.
+/// Encodes the kind, part_id, and default color group into a single float.
 #[inline]
 fn encode_meta(kind: f32, part: Part) -> f32 {
-    kind * 16.0 + (part as u8) as f32 * 65.0
+    kind * 16.0 + (part as u8) as f32 + (part.color_group() as f32) * 64.0
 }
 
 fn make_capsule(a_w: Vec3, ra: f32, b_w: Vec3, rb: f32, part: Part) -> Prim {
@@ -483,6 +500,57 @@ fn stroke(a: Vec3, ra: f32, b: Vec3, rb: f32, [r, g, bl]: Color, alpha: f32, mas
 }
 
 impl Figure {
+    /// Configures `group_blend` and `group_crease` for a standard body-only SDF figure (e.g. nests).
+    pub(crate) fn configure_body_only(&mut self) {
+        self.group_blend = [[0.0; 4]; MAX_GROUPS];
+        self.group_crease = [[0.0; 4]; MAX_GROUPS];
+        self.group_blend[Part::Body as usize] = [2.2, 0.0, 0.0, GRP_ACTIVE as f32];
+    }
+
+    /// Configures `group_blend` and `group_crease` for the head-only icon badge.
+    pub(crate) fn configure_icon_groups(&mut self) {
+        self.group_blend = [[0.0; 4]; MAX_GROUPS];
+        self.group_crease = [[0.0; 4]; MAX_GROUPS];
+        self.group_blend[Part::Skull as usize] = [1.4, 4.2, 1.0, GRP_ACTIVE as f32];
+        self.configure_ear_groups(1.0);
+    }
+
+    fn configure_ear_groups(&mut self, ball_fade: f32) {
+        let loose = self.loose_ears;
+        let base_flags = GRP_ACTIVE | GRP_HEAD_ATTACHED | if loose { 0 } else { GRP_OUTSIDE_SKULL };
+        let (z_min, z_max) = if loose { (0.6, 3.6) } else { (3.5, 11.0) };
+        for (part, tip_flag) in [(Part::EarL, GRP_TIP0_FADE), (Part::EarR, GRP_TIP1_FADE)] {
+            let idx = part as usize;
+            let other_mask = if loose { part.bit() } else { part.bit() | Part::Skull.bit() };
+            self.group_blend[idx] = [1.2, 3.2, 0.65, (base_flags | tip_flag) as f32];
+            self.group_crease[idx] = [0.80 * ball_fade, z_min, z_max, other_mask as f32];
+        }
+    }
+
+    /// Configures data-driven SDF groups for quadruped (and general 4-limb + tail) rigs.
+    pub(crate) fn configure_quadruped_groups(&mut self) {
+        self.group_blend = [[0.0; 4]; MAX_GROUPS];
+        self.group_crease = [[0.0; 4]; MAX_GROUPS];
+        let ball_fade = 1.0 - smooth(0.45, 0.85, self.ball);
+        let leg_k = 0.5 + 4.5 * (1.0 - self.crouch_g);
+
+        self.group_blend[Part::Body as usize] = [2.2, 0.0, 0.0, GRP_ACTIVE as f32];
+        self.group_blend[Part::Skull as usize] = [1.4, 4.2, 1.0, GRP_ACTIVE as f32];
+        self.group_crease[Part::Skull as usize] = [
+            mix(0.45, 0.88, ball_fade),
+            0.8,
+            5.0,
+            (Part::Skull.bit() | Part::EarL.bit() | Part::EarR.bit()) as f32,
+        ];
+        self.configure_ear_groups(ball_fade);
+        for part in [Part::LegFL, Part::LegFR, Part::LegBL, Part::LegBR] {
+            let idx = part as usize;
+            self.group_blend[idx] = [1.5, leg_k, 0.6, GRP_ACTIVE as f32];
+            self.group_crease[idx] = [0.84 * ball_fade, 0.6, 3.6, part.bit() as f32];
+        }
+        self.group_blend[Part::Tail as usize] = [1.0, 5.0, 1.0, GRP_ACTIVE as f32];
+    }
+
     fn push_prim(&mut self, p: Prim) {
         if self.prims.len() < MAX_PRIMS {
             self.prims.push(p);
@@ -627,12 +695,21 @@ impl Figure {
     }
 
     /// Says what color each group has.
-    fn paint(&mut self, colors: &Colors, parts: &[pet::Part]) {
+    fn paint(&mut self, rig: &Rig, parts: &[pet::Part]) {
+        let colors = &rig.colors;
         let Hex(fur) = colors.fur;
         let or = |own: Option<Hex>, other: Color| own.map_or(other, |Hex(color)| color);
         let (body, head) = (or(colors.body, fur), or(colors.head, fur));
-        let (front, back) = (or(colors.front_legs, body), or(colors.back_legs, body));
+        let front = match rig.morphology {
+            Morphology::Avian => or(colors.wings.or(colors.front_legs), body),
+            Morphology::Biped | Morphology::Blob => or(colors.arms.or(colors.front_legs), body),
+            Morphology::Quadruped => or(colors.front_legs, body),
+        };
+        let back = or(colors.back_legs, body);
         let (ears, tail) = (or(colors.ears, head), or(colors.tail, body));
+        let beak = or(colors.beak, [0.95, 0.64, 0.20]);
+        let belly = or(colors.belly, body);
+        let paws = or(colors.paws, body);
         self.fur = fur;
         self.line = colors.line.0;
         self.tints = [fur; GROUPS];
@@ -640,13 +717,13 @@ impl Figure {
             body,
             head,
             ears,
-            ears,
+            beak,
             front,
-            front,
+            belly,
             back,
             back,
             tail,
-            or(colors.paws, body),
+            paws,
             or(colors.tail_tip, tail),
         ]);
         let mut count = PART_COLORS;
@@ -666,8 +743,18 @@ impl Figure {
         own.map_or(bare, |i| PART_COLORS + i)
     }
 
-    /// Builds the complete continuous-surface figure for `cat`, looking as `rig` says.
+    /// Builds the complete continuous-surface figure for `cat`, dispatching on `rig.morphology`.
     pub fn of(cat: &Cat, rig: &Rig) -> Self {
+        match rig.morphology {
+            Morphology::Quadruped => Self::of_quadruped(cat, rig),
+            Morphology::Biped => Self::of_biped(cat, rig),
+            Morphology::Avian => Self::of_avian(cat, rig),
+            Morphology::Blob => Self::of_blob(cat, rig),
+        }
+    }
+
+    /// Quadruped 2.5D SDF figure (cats, dogs, foxes, rabbits).
+    fn of_quadruped(cat: &Cat, rig: &Rig) -> Self {
         let pose = cat.pose;
         let facing = cat.facing();
         let shape = &rig.shape;
@@ -701,7 +788,7 @@ impl Figure {
             ball: cat.ball,
             ..Default::default()
         };
-        fig.paint(&rig.colors, &rig.parts);
+        fig.paint(rig, &rig.parts);
 
         // 1. Torso: 4 continuous tangent-matched tapered capsules along the auto-arching spine!
         let spine_vec = pose.chest - pose.pelvis;
@@ -768,26 +855,36 @@ impl Figure {
         let beside = above.cross(behind);
         let tip_group = if rig.colors.tail_tip.is_some() { TAIL_TIP } else { Part::Tail as usize };
         let attachments = |bone, at: Vec3| match bone {
-            Bone::FrontLeft | Bone::FrontRight | Bone::BackLeft | Bone::BackRight => {
-                let i = match bone {
-                    Bone::FrontLeft => 0,
-                    Bone::FrontRight => 1,
-                    Bone::BackLeft => 2,
-                    _ => 3,
-                };
-                let limb = [Part::LegFL, Part::LegFR, Part::LegBL, Part::LegBR][i];
-                (space.point(leg_beziers[i].2 + rot_x(at, pose.paw_curl[i] * 0.85)), limb, limb as usize)
-            }
+            Bone::FrontLeft | Bone::ArmLeft | Bone::WingLeft => (
+                space.point(leg_beziers[0].2 + rot_x(at, pose.paw_curl[0] * 0.85)),
+                Part::LegFL,
+                Part::LegFL.color_group(),
+            ),
+            Bone::FrontRight | Bone::ArmRight | Bone::WingRight => (
+                space.point(leg_beziers[1].2 + rot_x(at, pose.paw_curl[1] * 0.85)),
+                Part::LegFR,
+                Part::LegFR.color_group(),
+            ),
+            Bone::BackLeft | Bone::FootLeft => (
+                space.point(leg_beziers[2].2 + rot_x(at, pose.paw_curl[2] * 0.85)),
+                Part::LegBL,
+                Part::LegBL.color_group(),
+            ),
+            Bone::BackRight | Bone::FootRight => (
+                space.point(leg_beziers[3].2 + rot_x(at, pose.paw_curl[3] * 0.85)),
+                Part::LegBR,
+                Part::LegBR.color_group(),
+            ),
             Bone::EarLeft | Bone::EarRight => {
                 let i = usize::from(bone == Bone::EarRight);
                 let sx = if i == 0 { 1. } else { -1. };
                 let part = if i == 0 { Part::EarL } else { Part::EarR };
                 let offset = rot_x(rot_z(at, -sx * pose.ear_splay[i]), -pose.ear_pitch[i]);
-                (head.place(vec3(sx * 14., 12., -2.) * HEAD_SCALE * head.size + offset), part, part as usize)
+                (head.place(vec3(sx * 14., 12., -2.) * HEAD_SCALE * head.size + offset), part, part.color_group())
             }
-            Bone::Head => (head.place(at), Part::Skull, Part::Skull as usize),
-            Bone::Chest => (trunk.place(pose.chest, at), Part::Body, Part::Body as usize),
-            Bone::Hips => (trunk.place(pose.pelvis, at), Part::Body, Part::Body as usize),
+            Bone::Head => (head.place(at), Part::Skull, Part::Skull.color_group()),
+            Bone::Chest => (trunk.place(pose.chest, at), Part::Body, Part::Body.color_group()),
+            Bone::Hips => (trunk.place(pose.pelvis, at), Part::Body, Part::Body.color_group()),
             Bone::Tail => {
                 let from = tail_pts[pose::TAIL] + beside * at.x + above * at.y + behind * at.z;
                 (space.point(from), Part::Tail, tip_group)
@@ -797,6 +894,7 @@ impl Figure {
 
         // Crouch factor `g` modulates leg-to-body smooth fusion in the shader.
         fig.crouch_g = (1.0 - smooth(17.0, 24.0, pose.pelvis.y)) * (1.0 - smooth(0.2, 0.6, wrap(space.roll).abs()));
+        fig.configure_quadruped_groups();
 
         // 7. Surface marks (curved LEAF tabby stripes, painted marks, eyes, mouth, forehead spinner).
         if let Some(Hex(color)) = rig.colors.stripe {
@@ -821,22 +919,6 @@ impl Figure {
 
         debug_assert!(fig.prims.len() <= MAX_PRIMS, "{} prims", fig.prims.len());
         debug_assert!(fig.strokes.len() <= MAX_STROKES, "{} strokes", fig.strokes.len());
-        fig
-    }
-
-    /// The pet on a sprite sheet, with the same shadow and effects as the others.
-    pub fn sprite(cat: &Cat, atlas: &Atlas, player: &Player) -> Self {
-        let (from, to) = atlas.frame(player);
-        let mut fig = Figure {
-            strokes: Vec::with_capacity(MAX_STROKES),
-            sprite: Some(Sprite { from, to }),
-            shadow_center: vec2(0.0, 1.0),
-            shadow_radii: vec2(26.0, 8.5),
-            shadow_radius: 1.0,
-            shadow_alpha: shadow_alpha(cat),
-            ..Default::default()
-        };
-        fig.effects(cat, atlas.head());
         fig
     }
 
@@ -1591,23 +1673,22 @@ impl Figure {
             ..Default::default()
         };
         let parts: Vec<pet::Part> = rig.parts.iter().filter(|p| p.on == Bone::Head).cloned().collect();
-        fig.paint(&rig.colors, &parts);
+        fig.paint(rig, &parts);
         fig.skull(&head);
         fig.ears(&head, rig, &pose, 0.0);
-        fig.add_parts(&parts, None, false, |_, at| (head.place(at), Part::Skull, Part::Skull as usize));
+        fig.beak(&cat, &head, rig);
+        fig.add_parts(&parts, None, false, |_, at| (head.place(at), Part::Skull, Part::Skull.color_group()));
         if let Some(Hex(color)) = rig.colors.stripe {
             fig.face_stripes(color, &head, 0.05, 0.0);
         }
         fig.painted(&rig.marks, &head, None);
         fig.face(&cat, &head, rig);
         fig.marks = fig.strokes.len();
+        fig.configure_icon_groups();
+        if rig.beak_style() != BeakStyle::None {
+            fig.configure_beak_group(1.0);
+        }
         fig
-    }
-
-    /// The pet of a sprite sheet, by itself.
-    pub fn sprite_icon(atlas: &Atlas) -> Self {
-        let (from, to) = atlas.frame(&Player::default());
-        Figure { sprite: Some(Sprite { from, to }), ..Default::default() }
     }
 
     /// Default cozy plush cat bed.
@@ -1634,6 +1715,7 @@ impl Figure {
             ball: 1.0,
             ..Default::default()
         };
+        fig.configure_body_only();
 
         let body_cap = |a: Vec2, ra: f32, b: Vec2, rb: f32| Prim {
             a: [a.x, a.y, 0.0, ra],
@@ -2217,11 +2299,6 @@ impl Figure {
             );
         }
 
-        if let Some(sprite) = &self.sprite {
-            let [left, top, right, bottom] = sprite.to;
-            expand(left, top, right, bottom);
-        }
-
         for g in &self.pads {
             let rx = g[2] + 4.5;
             let ry = rx * 0.52;
@@ -2515,7 +2592,7 @@ impl Figure {
 mod tests {
     use super::*;
     use crate::cat::Input;
-    use crate::pet::{BUILT_IN, Look, Manner, Pet, busiest};
+    use crate::pet::{BUILT_IN, Manner, Pet, busiest};
     use crate::signals::Shake;
     use std::{fs, path::Path, sync::Arc};
 
@@ -2609,10 +2686,7 @@ mod tests {
     }
 
     fn rig(pet: &Pet) -> &Rig {
-        match &pet.look {
-            Look::Rig(rig) => rig,
-            Look::Sheet(_) => panic!("{} is not a rig", pet.id),
-        }
+        &pet.rig
     }
 
     #[test]

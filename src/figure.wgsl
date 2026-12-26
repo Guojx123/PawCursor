@@ -30,20 +30,19 @@ struct Scene {
     ears: vec4f,
     // Tight cat-unit bounding box (min_x, min_y, max_x, max_y) for vertex quad culling.
     bounds: vec4f,
-    // (inv_width_px, inv_height_px, ball, flags: 1 tinted, 2 extras, 4 loose ears, 8 sprite).
+    // (inv_width_px, inv_height_px, unused, flags: 1 tinted, 2 extras).
     screen: vec4f,
-    // The cell of the sprite sheet, in its pixels, and where it goes, in units.
-    sprite_from: vec4f,
-    sprite_to: vec4f,
     // The color of each group.
     tints: array<vec4f, 16>,
     pads: array<vec4f, 4>,
-    prims: array<Prim, 72>,
-    strokes: array<Stroke, 192>,
+    // Per-group SDF union parameters: (intra_k, fuse_k, out_bonus_scale, flags).
+    group_blend: array<vec4f, 12>,
+    // Per-group inner crease parameters: (strength, z_min, z_max, other_exclude_mask).
+    group_crease: array<vec4f, 12>,
+    prims: array<Prim, 80>,
+    strokes: array<Stroke, 176>,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
-@group(1) @binding(0) var sheet: texture_2d<f32>;
-@group(1) @binding(1) var smoothly: sampler;
 
 const PRIM_CAPSULE: u32 = 0u;
 const PRIM_ELLIP: u32 = 1u;
@@ -54,20 +53,18 @@ const STAR = 2.0;
 const RING = 3.0;
 const LEAF = 4.0;
 
+const MAX_GROUPS: u32 = 12u;
 const PART_BODY: u32 = 0u;
 const PART_SKULL: u32 = 1u;
-const PART_EAR_L: u32 = 2u;
-const PART_EAR_R: u32 = 3u;
-const PART_LEG_FL: u32 = 4u;
-const PART_LEG_FR: u32 = 5u;
-const PART_LEG_BL: u32 = 6u;
-const PART_LEG_BR: u32 = 7u;
-const PART_TAIL: u32 = 8u;
+
+const GRP_ACTIVE: u32 = 1u;
+const GRP_HEAD_ATTACHED: u32 = 2u;
+const GRP_TIP0_FADE: u32 = 4u;
+const GRP_TIP1_FADE: u32 = 8u;
+const GRP_OUTSIDE_SKULL: u32 = 16u;
 
 const TINTED: u32 = 1u;
 const EXTRAS: u32 = 2u;
-const LOOSE_EARS: u32 = 4u;
-const SPRITE: u32 = 8u;
 
 // In the tag of a primitive, and in the masks of the marks that are kept on a part.
 const EXTRA: u32 = 1024u;
@@ -330,21 +327,6 @@ fn tint(p: vec2f, unit: f32, count: i32) -> vec3f {
     return color;
 }
 
-// The frame of the sprite sheet at `p`, premultiplied.
-fn frame(p: vec2f, unit: f32) -> vec4f {
-    let to = scene.sprite_to;
-    if (p.x < to.x || p.y < to.y || p.x > to.z || p.y > to.w) {
-        return vec4f(0.0);
-    }
-    let cell = scene.sprite_from;
-    let texels = (cell.zw - cell.xy) / (to.zw - to.xy);
-    let level = clamp(log2(max(texels.x, texels.y) / unit), 0.0, f32(textureNumLevels(sheet) - 1u));
-    // Stays off the neighboring cells by half a pixel of the smaller level.
-    let edge = 0.5 * exp2(ceil(level));
-    let at = clamp(cell.xy + (p - to.xy) * texels, cell.xy + edge, cell.zw - edge);
-    return textureSampleLevel(sheet, smoothly, at / vec2f(textureDimensions(sheet)), level);
-}
-
 // The shadow on the ground and under each paw.
 fn ground(p: vec2f) -> f32 {
     var dark = 0.0;
@@ -459,83 +441,74 @@ fn over(under: vec4f, color: vec3f, alpha: f32) -> vec4f {
 
     var out = vec4f(0.0);
 
-    if ((flags & SPRITE) != 0u) {
-        out.a = ground(p);
-        let shown = frame(p, unit);
-        out = shown + out * (1.0 - shown.a);
-    }
     if (prim_count > 0) {
-        var d_body = 1.0e4;
-        var d_skull = 1.0e4;
-        var d_ear_l = 1.0e4;
-        var d_ear_r = 1.0e4;
-        var d_fl = 1.0e4;
-        var d_fr = 1.0e4;
-        var d_bl = 1.0e4;
-        var d_br = 1.0e4;
-        var d_tail = 1.0e4;
+        var d_grp: array<f32, 12>;
+        for (var g = 0u; g < MAX_GROUPS; g++) {
+            d_grp[g] = 1.0e4;
+        }
 
-        // Every part uses continuous capsules/triangles -> zero pancake/bead scalloping!
+        // Accumulate continuous SDF primitives into data-driven anatomical groups.
         for (var i = 0; i < prim_count; i++) {
             let pr = scene.prims[i];
             let d = prim_sdf(p, pr);
             if (d > 80.0) {
                 continue;
             }
-            let pid = u32(pr.c.w + 0.5) & 15u;
-            if (pid == PART_BODY) {
-                d_body = smin(d_body, d, 2.2);
-            } else if (pid == PART_SKULL) {
-                d_skull = smin(d_skull, d, 1.4);
-            } else if (pid == PART_EAR_L) {
-                d_ear_l = smin(d_ear_l, d, 1.2);
-            } else if (pid == PART_EAR_R) {
-                d_ear_r = smin(d_ear_r, d, 1.2);
-            } else if (pid == PART_LEG_FL) {
-                d_fl = smin(d_fl, d, 1.5);
-            } else if (pid == PART_LEG_FR) {
-                d_fr = smin(d_fr, d, 1.5);
-            } else if (pid == PART_LEG_BL) {
-                d_bl = smin(d_bl, d, 1.5);
-            } else if (pid == PART_LEG_BR) {
-                d_br = smin(d_br, d, 1.5);
+            let pid = min(u32(pr.c.w + 0.5) & 15u, MAX_GROUPS - 1u);
+            d_grp[pid] = smin(d_grp[pid], d, scene.group_blend[pid].x);
+        }
+
+        // Compute hardware 2x2 quad gradients in uniform control flow for all groups needing creases.
+        var grads: array<vec2f, 12>;
+        for (var g = 0u; g < MAX_GROUPS; g++) {
+            if (scene.group_crease[g].x > 0.005) {
+                let dg = d_grp[g];
+                grads[g] = vec2f(dpdx(dg), dpdy(dg));
             } else {
-                d_tail = smin(d_tail, d, 1.0);
+                grads[g] = vec2f(1.0, 0.0);
             }
         }
 
-        // Hardware 2x2 quad gradients in uniform control flow replace 4x35-prim finite-difference loops!
-        let g_skull = vec2f(dpdx(d_skull), dpdy(d_skull));
-        let g_fl = vec2f(dpdx(d_fl), dpdy(d_fl));
-        let g_fr = vec2f(dpdx(d_fr), dpdy(d_fr));
-        let g_bl = vec2f(dpdx(d_bl), dpdy(d_bl));
-        let g_br = vec2f(dpdx(d_br), dpdy(d_br));
-        let g_ear_l = vec2f(dpdx(d_ear_l), dpdy(d_ear_l));
-        let g_ear_r = vec2f(dpdx(d_ear_r), dpdy(d_ear_r));
+        let d_body = d_grp[PART_BODY];
+        let d_skull = d_grp[PART_SKULL];
 
-        // Smooth group union: ears melt cleanly into skull (k=3.2), head into body (k=4.2),
-        // legs adapt to standing/crouching (E = 0.5 + 4.5*(1-g)), tail into hip (k=5.0).
-        let leg_k = 0.5 + 4.5 * (1.0 - scene.shadow.w);
-        let d_ears = min(d_ear_l, d_ear_r);
-        let d_he = smin(d_skull, d_ears, 3.2);
-        var d_fur = smin(d_body, d_he, 4.2);
-        d_fur = smin(d_fur, d_fl, leg_k);
-        d_fur = smin(d_fur, d_fr, leg_k);
-        d_fur = smin(d_fur, d_bl, leg_k);
-        d_fur = smin(d_fur, d_br, leg_k);
-        d_fur = smin(d_fur, d_tail, 5.0);
-
-        // Ultra-smooth organic sticker outline that stays crisp near the two ear tips.
+        // Sharp-tip preservation for sticker outline (ears, horns, beaks, etc.).
         let d_tip = min(length(p - scene.ears.xy), length(p - scene.ears.zw));
         let tip_soft = smoothstep(4.0, 13.0, d_tip);
         let bonus = 2.6 * tip_soft;
-        let d_he_out = smin(d_skull, d_ears, 3.2 + bonus * 0.65);
-        var d_out = smin(d_body, d_he_out, 4.2 + bonus);
-        d_out = smin(d_out, d_fl, leg_k + bonus * 0.6);
-        d_out = smin(d_out, d_fr, leg_k + bonus * 0.6);
-        d_out = smin(d_out, d_bl, leg_k + bonus * 0.6);
-        d_out = smin(d_out, d_br, leg_k + bonus * 0.6);
-        d_out = smin(d_out, d_tail, 5.0 + bonus);
+
+        // First fuse head-attached subgroups (e.g. ears/horns) into the skull group.
+        var d_head_att = 1.0e4;
+        var att_k = 0.0;
+        var att_bonus = 0.0;
+        for (var g = 2u; g < MAX_GROUPS; g++) {
+            let gb = scene.group_blend[g];
+            let gf = u32(gb.w + 0.5);
+            if ((gf & (GRP_ACTIVE | GRP_HEAD_ATTACHED)) == (GRP_ACTIVE | GRP_HEAD_ATTACHED)) {
+                d_head_att = min(d_head_att, d_grp[g]);
+                att_k = max(att_k, gb.y);
+                att_bonus = max(att_bonus, gb.z);
+            }
+        }
+        let d_he = smin(d_skull, d_head_att, att_k);
+        let d_he_out = smin(d_skull, d_head_att, att_k + bonus * att_bonus);
+
+        // Fuse skull + head attachments into body, then all remaining active body-level groups.
+        let g_skull_b = scene.group_blend[PART_SKULL];
+        var d_fur = d_body;
+        var d_out = d_body;
+        if ((u32(g_skull_b.w + 0.5) & GRP_ACTIVE) != 0u) {
+            d_fur = smin(d_fur, d_he, g_skull_b.y);
+            d_out = smin(d_out, d_he_out, g_skull_b.y + bonus * g_skull_b.z);
+        }
+        for (var g = 2u; g < MAX_GROUPS; g++) {
+            let gb = scene.group_blend[g];
+            let gf = u32(gb.w + 0.5);
+            if ((gf & GRP_ACTIVE) != 0u && (gf & GRP_HEAD_ATTACHED) == 0u) {
+                d_fur = smin(d_fur, d_grp[g], gb.y);
+                d_out = smin(d_out, d_grp[g], gb.y + bonus * gb.z);
+            }
+        }
 
         // Soft elliptical ground shadow + paw contact shadows.
         out.a = ground(p);
@@ -577,68 +550,41 @@ fn over(under: vec4f, color: vec3f, alpha: f32) -> vec4f {
                 }
             }
 
-            // Crisp sparse interior depth-discontinuity creases (smooth because primitives are continuous!).
+            // Data-driven interior depth-discontinuity creases across all active groups.
             let inner_mask = smoothstep(0.9, 2.7, -d_fur);
-            let ball_fade = 1.0 - smoothstep(0.45, 0.85, scene.screen.z);
             if (inner_mask > 0.02) {
                 let stroke_half = 0.66;
-
-                // Head overlap crease over neck/chest.
-                if (abs(d_skull) < stroke_half + 1.0) {
-                    let n = safe_norm(g_skull);
-                    let mask_skull = 1u << PART_SKULL;
-                    let mask_he = mask_skull | (1u << PART_EAR_L) | (1u << PART_EAR_R);
-                    let z_self = hq_depth(p - n * 0.5, ~mask_skull, prim_count);
-                    let z_other = hq_depth(p + n * 0.8, mask_he, prim_count);
-                    let step = smoothstep(0.8, 5.0, z_self - z_other);
+                for (var g = 0u; g < MAX_GROUPS; g++) {
+                    let gc = scene.group_crease[g];
+                    if (gc.x <= 0.005) {
+                        continue;
+                    }
+                    let dg = d_grp[g];
+                    if (abs(dg) >= stroke_half + 1.0) {
+                        continue;
+                    }
+                    let gf = u32(scene.group_blend[g].w + 0.5);
+                    if ((gf & GRP_OUTSIDE_SKULL) != 0u && d_skull <= -1.5) {
+                        continue;
+                    }
+                    var tip_fade = 1.0;
+                    if ((gf & GRP_TIP0_FADE) != 0u) {
+                        tip_fade = smoothstep(5.0, 13.0, length(p - scene.ears.xy));
+                    } else if ((gf & GRP_TIP1_FADE) != 0u) {
+                        tip_fade = smoothstep(5.0, 13.0, length(p - scene.ears.zw));
+                    }
+                    if (tip_fade <= 0.02) {
+                        continue;
+                    }
+                    let n = safe_norm(grads[g]);
+                    let bit = 1u << g;
+                    let z_self = hq_depth(p - n * 0.5, ~bit, prim_count);
+                    let other_mask = u32(gc.w + 0.5);
+                    let z_other = hq_depth(p + n * 0.8, other_mask, prim_count);
+                    let step = smoothstep(gc.y, gc.z, z_self - z_other);
                     if (step > 0.05 && z_other > -1.0e4) {
-                        let la = clamp(0.5 + (stroke_half - abs(d_skull)) * unit, 0.0, 1.0);
-                        color = mix(color, scene.line.rgb, la * step * inner_mask * mix(0.45, 0.88, ball_fade));
-                    }
-                }
-
-                // Four leg & ear overlap creases (skipped when tightly curled in a rolling ball).
-                if (ball_fade > 0.02) {
-                    let leg_ds = array<f32, 4>(d_fl, d_fr, d_bl, d_br);
-                    let leg_gs = array<vec2f, 4>(g_fl, g_fr, g_bl, g_br);
-                    let leg_pids = array<u32, 4>(PART_LEG_FL, PART_LEG_FR, PART_LEG_BL, PART_LEG_BR);
-                    for (var k = 0; k < 4; k++) {
-                        let dl = leg_ds[k];
-                        if (abs(dl) < stroke_half + 1.0) {
-                            let pid = leg_pids[k];
-                            let n = safe_norm(leg_gs[k]);
-                            let bit = 1u << pid;
-                            let z_self = hq_depth(p - n * 0.5, ~bit, prim_count);
-                            let z_other = hq_depth(p + n * 0.8, bit, prim_count);
-                            let step = smoothstep(0.6, 3.6, z_self - z_other);
-                            if (step > 0.05 && z_other > -1.0e4) {
-                                let la = clamp(0.5 + (stroke_half - abs(dl)) * unit, 0.0, 1.0);
-                                color = mix(color, scene.line.rgb, la * step * inner_mask * ball_fade * 0.84);
-                            }
-                        }
-                    }
-
-                    // Ear-to-ear crease (only above the skull where near ear overlaps far ear).
-                    let ear_ds = array<f32, 2>(d_ear_l, d_ear_r);
-                    let ear_gs = array<vec2f, 2>(g_ear_l, g_ear_r);
-                    let ear_pids = array<u32, 2>(PART_EAR_L, PART_EAR_R);
-                    let ear_tips = array<vec2f, 2>(scene.ears.xy, scene.ears.zw);
-                    let loose = (flags & LOOSE_EARS) != 0u;
-                    for (var k = 0; k < 2; k++) {
-                        let de = ear_ds[k];
-                        let tip_fade = smoothstep(5.0, 13.0, length(p - ear_tips[k]));
-                        if (abs(de) < stroke_half + 1.0 && tip_fade > 0.02 && (loose || d_skull > -1.5)) {
-                            let pid = ear_pids[k];
-                            let n = safe_norm(ear_gs[k]);
-                            let bit = 1u << pid;
-                            let z_self = hq_depth(p - n * 0.5, ~bit, prim_count);
-                            let z_other = hq_depth(p + n * 0.8, select(bit | (1u << PART_SKULL), bit, loose), prim_count);
-                            let step = smoothstep(select(3.5, 0.6, loose), select(11.0, 3.6, loose), z_self - z_other);
-                            if (step > 0.05 && z_other > -1.0e4) {
-                                let la = clamp(0.5 + (stroke_half - abs(de)) * unit, 0.0, 1.0);
-                                color = mix(color, scene.line.rgb, la * step * tip_fade * inner_mask * ball_fade * 0.80);
-                            }
-                        }
+                        let la = clamp(0.5 + (stroke_half - abs(dg)) * unit, 0.0, 1.0);
+                        color = mix(color, scene.line.rgb, la * step * tip_fade * inner_mask * gc.x);
                     }
                 }
             }

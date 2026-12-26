@@ -63,10 +63,10 @@ export function PetDetailModal({
     setDraftName(pet.name);
     setDraftAuthor(pet.author);
     setDraftDesc(pet.description || '');
-    setDraftSource(pet.kind === 'rig' ? pet.tomlText || '' : pet.sheetJson || '');
+    setDraftSource(pet.tomlText || '');
     setEditing(Boolean(initialEditMode && isAdmin && !pet.official));
 
-    if (engine && pet.kind === 'rig' && pet.tomlText) {
+    if (engine && pet.tomlText) {
       setMeta(engine.validateToml(pet.slug, pet.tomlText, false));
     } else {
       setMeta(null);
@@ -98,7 +98,7 @@ export function PetDetailModal({
   const desc = lang === 'en' && pet.descriptionEn ? pet.descriptionEn : pet.description;
   const nestName = t.market.nestNames[pet.nestStyle] || pet.nestStyle;
   const gaitName = t.market.gaitNames[pet.gait] || pet.gait;
-  const sourceCode = pet.tomlText || pet.sheetJson || '';
+  const sourceCode = pet.tomlText || '';
 
   const handleSaveEdit = async () => {
     const cleanName = draftName.trim();
@@ -113,35 +113,22 @@ export function PetDetailModal({
       description: draftDesc.trim(),
     };
 
-    if (pet.kind === 'rig') {
-      const sourceChanged = draftSource !== (pet.tomlText || '');
-      if (sourceChanged) {
-        if (engine) {
-          const check = engine.validateToml(pet.slug, draftSource, true);
-          if (!check.ok) {
-            setActionError(`${t.admin.validationFail}: ${check.error || 'Invalid pet.toml'}`);
-            return;
-          }
-          patch.voice = check.voice || pet.voice;
-          patch.nestStyle = check.nestStyle || pet.nestStyle;
-          patch.gait = check.gait || pet.gait;
-          patch.actionsCount = check.actions?.length ?? pet.actionsCount;
-          const renderedPreview = engine.renderTomlPreview(draftSource, 3, 240);
-          if (renderedPreview) patch.previewBase64 = renderedPreview;
-        }
-        patch.tomlText = draftSource;
-      }
-    } else if (pet.kind === 'sheet') {
-      const sourceChanged = draftSource !== (pet.sheetJson || '');
-      if (sourceChanged) {
-        try {
-          JSON.parse(draftSource);
-        } catch {
-          setActionError(`${t.admin.validationFail}: Invalid JSON`);
+    const sourceChanged = draftSource !== (pet.tomlText || '');
+    if (sourceChanged) {
+      if (engine) {
+        const check = engine.validateToml(pet.slug, draftSource, true);
+        if (!check.ok) {
+          setActionError(`${t.admin.validationFail}: ${check.error || 'Invalid pet.toml'}`);
           return;
         }
-        patch.sheetJson = draftSource;
+        patch.voice = check.voice || pet.voice;
+        patch.nestStyle = check.nestStyle || pet.nestStyle;
+        patch.gait = check.gait || pet.gait;
+        patch.actionsCount = check.actions?.length ?? pet.actionsCount;
+        const renderedPreview = engine.renderTomlPreview(draftSource, 3, 240);
+        if (renderedPreview) patch.previewBase64 = renderedPreview;
       }
+      patch.tomlText = draftSource;
     }
 
     setBusyAction('save');
@@ -182,7 +169,7 @@ export function PetDetailModal({
           <div>
             <h3 className="type-heading text-[var(--text-primary)]">{pet.name}</h3>
             <p className="type-sm mt-0.5 text-[var(--text-secondary)]">
-              {pet.author} · {pet.kind === 'rig' ? t.market.rigKind : t.market.sheetKind} · {nestName} · {gaitName}
+              {pet.author} · {nestName} · {gaitName}
             </p>
           </div>
           <button
@@ -270,7 +257,7 @@ export function PetDetailModal({
 
                 <label className="block">
                   <span className="type-sm font-medium text-[var(--text-secondary)]">
-                    {t.admin.sourceLabel} ({pet.kind === 'rig' ? 'pet.toml' : 'pet.json'})
+                    {t.admin.sourceLabel} (pet.toml)
                   </span>
                   <textarea
                     rows={6}
@@ -300,7 +287,7 @@ export function PetDetailModal({
                       setDraftName(pet.name);
                       setDraftAuthor(pet.author);
                       setDraftDesc(pet.description || '');
-                      setDraftSource(pet.kind === 'rig' ? pet.tomlText || '' : pet.sheetJson || '');
+                      setDraftSource(pet.tomlText || '');
                     }}
                     className="rounded-full border border-[var(--border-hairline)] px-4 py-2 type-sm font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)]"
                   >
@@ -332,7 +319,7 @@ export function PetDetailModal({
                     <Download className="h-4 w-4" />
                     <span>{t.modal.downloadZip}</span>
                   </button>
-                  {pet.kind === 'rig' && pet.tomlText && (
+                  {pet.tomlText && (
                     <button
                       type="button"
                       onClick={() => copyText('share', encodeTomlShareLink(pet.slug, pet.tomlText!))}

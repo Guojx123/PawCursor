@@ -1,7 +1,7 @@
 // 1:1 WebGL2 (GLSL ES 3.00) port of src/figure.wgsl.
-// Reads the exact 16,224-byte Scene struct packed by cat-cursor-wasm.
+// Reads the exact 15,936-byte Scene struct packed by cat-cursor-wasm.
 
-export const SCENE_BYTE_LENGTH = 16224;
+export const SCENE_BYTE_LENGTH = 15936;
 
 export const FIGURE_VERTEX_SHADER = `#version 300 es
 precision highp float;
@@ -29,12 +29,12 @@ layout(std140) uniform SceneBlock {
   vec4 ears;
   vec4 bounds;
   vec4 screen;
-  vec4 sprite_from;
-  vec4 sprite_to;
   vec4 tints[16];
   vec4 pads[4];
-  Prim prims[72];
-  Stroke strokes[192];
+  vec4 group_blend[12];
+  vec4 group_crease[12];
+  Prim prims[80];
+  Stroke strokes[176];
 } scene;
 
 void main() {
@@ -76,16 +76,14 @@ layout(std140) uniform SceneBlock {
   vec4 ears;
   vec4 bounds;
   vec4 screen;
-  vec4 sprite_from;
-  vec4 sprite_to;
   vec4 tints[16];
   vec4 pads[4];
-  Prim prims[72];
-  Stroke strokes[192];
+  vec4 group_blend[12];
+  vec4 group_crease[12];
+  Prim prims[80];
+  Stroke strokes[176];
 } scene;
 
-uniform sampler2D u_sheet;
-uniform vec3 u_sheet_info; // (width, height, numLevels)
 uniform float u_height;    // render target pixel height for top-down coordinate parity with WGSL
 
 out vec4 fragColor;
@@ -99,20 +97,18 @@ const float STAR = 2.0;
 const float RING = 3.0;
 const float LEAF = 4.0;
 
+const uint MAX_GROUPS = 12u;
 const uint PART_BODY = 0u;
 const uint PART_SKULL = 1u;
-const uint PART_EAR_L = 2u;
-const uint PART_EAR_R = 3u;
-const uint PART_LEG_FL = 4u;
-const uint PART_LEG_FR = 5u;
-const uint PART_LEG_BL = 6u;
-const uint PART_LEG_BR = 7u;
-const uint PART_TAIL = 8u;
+
+const uint GRP_ACTIVE = 1u;
+const uint GRP_HEAD_ATTACHED = 2u;
+const uint GRP_TIP0_FADE = 4u;
+const uint GRP_TIP1_FADE = 8u;
+const uint GRP_OUTSIDE_SKULL = 16u;
 
 const uint TINTED = 1u;
 const uint EXTRAS = 2u;
-const uint LOOSE_EARS = 4u;
-const uint SPRITE = 8u;
 
 const uint EXTRA = 1024u;
 const uint ON_SKULL = 65536u;
@@ -274,7 +270,7 @@ float prim_depth(vec2 p, Prim pr, float soft) {
 
 float hq_depth(vec2 p, uint exclude_mask, int count) {
   float best = -1.0e5;
-  for (int i = 0; i < 72; i++) {
+  for (int i = 0; i < 80; i++) {
     if (i >= count) break;
     Prim pr = scene.prims[i];
     uint pid = uint(pr.c.w + 0.5) & 15u;
@@ -288,7 +284,7 @@ float hq_depth(vec2 p, uint exclude_mask, int count) {
 
 float extra_cover(vec2 p, float z, float unit, int count) {
   float cover = 0.0;
-  for (int i = 0; i < 72; i++) {
+  for (int i = 0; i < 80; i++) {
     if (i >= count) break;
     Prim pr = scene.prims[i];
     if ((uint(pr.c.w + 0.5) & EXTRA) != 0u && prim_depth(p, pr, 0.6 / unit) > z) {
@@ -305,7 +301,7 @@ vec3 tint(vec2 p, float unit, int count) {
     dist[g] = 1.0e4;
     depth[g] = -1.0e5;
   }
-  for (int i = 0; i < 72; i++) {
+  for (int i = 0; i < 80; i++) {
     if (i >= count) break;
     Prim pr = scene.prims[i];
     int g = int((uint(pr.c.w + 0.5) >> 6u) & 15u);
@@ -358,20 +354,6 @@ vec3 tint(vec2 p, float unit, int count) {
     color = mix(color, scene.tints[g].rgb, cover);
   }
   return color;
-}
-
-vec4 frame_sample(vec2 p, float unit) {
-  vec4 to = scene.sprite_to;
-  if (p.x < to.x || p.y < to.y || p.x > to.z || p.y > to.w) {
-    return vec4(0.0);
-  }
-  vec4 cell = scene.sprite_from;
-  vec2 texels = (cell.zw - cell.xy) / max(to.zw - to.xy, vec2(1.0e-4));
-  float max_lvl = max(u_sheet_info.z - 1.0, 0.0);
-  float level = clamp(log2(max(texels.x, texels.y) / max(unit, 1.0e-4)), 0.0, max_lvl);
-  float edge = 0.5 * exp2(ceil(level));
-  vec2 at = clamp(cell.xy + (p - to.xy) * texels, cell.xy + edge, cell.zw - edge);
-  return textureLod(u_sheet, at / max(u_sheet_info.xy, vec2(1.0)), level);
 }
 
 float ground_shadow(vec2 p) {
@@ -486,79 +468,69 @@ void main() {
 
   vec4 out_col = vec4(0.0);
 
-  if ((flags & SPRITE) != 0u) {
-    out_col.a = ground_shadow(p);
-    vec4 shown = frame_sample(p, unit);
-    out_col = shown + out_col * (1.0 - shown.a);
-  }
-
   if (prim_count > 0) {
-    float d_body = 1.0e4;
-    float d_skull = 1.0e4;
-    float d_ear_l = 1.0e4;
-    float d_ear_r = 1.0e4;
-    float d_fl = 1.0e4;
-    float d_fr = 1.0e4;
-    float d_bl = 1.0e4;
-    float d_br = 1.0e4;
-    float d_tail = 1.0e4;
+    float d_grp[12];
+    for (int g = 0; g < 12; g++) {
+      d_grp[g] = 1.0e4;
+    }
 
-    for (int i = 0; i < 72; i++) {
+    for (int i = 0; i < 80; i++) {
       if (i >= prim_count) break;
       Prim pr = scene.prims[i];
       float d = prim_sdf(p, pr);
       if (d > 80.0) continue;
-      uint pid = uint(pr.c.w + 0.5) & 15u;
-      if (pid == PART_BODY) {
-        d_body = smin(d_body, d, 2.2);
-      } else if (pid == PART_SKULL) {
-        d_skull = smin(d_skull, d, 1.4);
-      } else if (pid == PART_EAR_L) {
-        d_ear_l = smin(d_ear_l, d, 1.2);
-      } else if (pid == PART_EAR_R) {
-        d_ear_r = smin(d_ear_r, d, 1.2);
-      } else if (pid == PART_LEG_FL) {
-        d_fl = smin(d_fl, d, 1.5);
-      } else if (pid == PART_LEG_FR) {
-        d_fr = smin(d_fr, d, 1.5);
-      } else if (pid == PART_LEG_BL) {
-        d_bl = smin(d_bl, d, 1.5);
-      } else if (pid == PART_LEG_BR) {
-        d_br = smin(d_br, d, 1.5);
-      } else {
-        d_tail = smin(d_tail, d, 1.0);
-      }
+      int pid = min(int(uint(pr.c.w + 0.5) & 15u), 11);
+      d_grp[pid] = smin(d_grp[pid], d, scene.group_blend[pid].x);
     }
 
     // Flip dFdy sign because WebGL gl_FragCoord.y runs upward while cat coordinates run downward.
-    vec2 g_skull = vec2(dFdx(d_skull), -dFdy(d_skull));
-    vec2 g_fl = vec2(dFdx(d_fl), -dFdy(d_fl));
-    vec2 g_fr = vec2(dFdx(d_fr), -dFdy(d_fr));
-    vec2 g_bl = vec2(dFdx(d_bl), -dFdy(d_bl));
-    vec2 g_br = vec2(dFdx(d_br), -dFdy(d_br));
-    vec2 g_ear_l = vec2(dFdx(d_ear_l), -dFdy(d_ear_l));
-    vec2 g_ear_r = vec2(dFdx(d_ear_r), -dFdy(d_ear_r));
+    vec2 grads[12];
+    for (int g = 0; g < 12; g++) {
+      if (scene.group_crease[g].x > 0.005) {
+        float dg = d_grp[g];
+        grads[g] = vec2(dFdx(dg), -dFdy(dg));
+      } else {
+        grads[g] = vec2(1.0, 0.0);
+      }
+    }
 
-    float leg_k = 0.5 + 4.5 * (1.0 - scene.shadow.w);
-    float d_ears = min(d_ear_l, d_ear_r);
-    float d_he = smin(d_skull, d_ears, 3.2);
-    float d_fur = smin(d_body, d_he, 4.2);
-    d_fur = smin(d_fur, d_fl, leg_k);
-    d_fur = smin(d_fur, d_fr, leg_k);
-    d_fur = smin(d_fur, d_bl, leg_k);
-    d_fur = smin(d_fur, d_br, leg_k);
-    d_fur = smin(d_fur, d_tail, 5.0);
+    float d_body = d_grp[0];
+    float d_skull = d_grp[1];
 
     float d_tip = min(length(p - scene.ears.xy), length(p - scene.ears.zw));
     float tip_soft = smoothstep(4.0, 13.0, d_tip);
     float bonus = 2.6 * tip_soft;
-    float d_he_out = smin(d_skull, d_ears, 3.2 + bonus * 0.65);
-    float d_out = smin(d_body, d_he_out, 4.2 + bonus);
-    d_out = smin(d_out, d_fl, leg_k + bonus * 0.6);
-    d_out = smin(d_out, d_fr, leg_k + bonus * 0.6);
-    d_out = smin(d_out, d_bl, leg_k + bonus * 0.6);
-    d_out = smin(d_out, d_br, leg_k + bonus * 0.6);
-    d_out = smin(d_out, d_tail, 5.0 + bonus);
+
+    float d_head_att = 1.0e4;
+    float att_k = 0.0;
+    float att_bonus = 0.0;
+    for (int g = 2; g < 12; g++) {
+      vec4 gb = scene.group_blend[g];
+      uint gf = uint(gb.w + 0.5);
+      if ((gf & (GRP_ACTIVE | GRP_HEAD_ATTACHED)) == (GRP_ACTIVE | GRP_HEAD_ATTACHED)) {
+        d_head_att = min(d_head_att, d_grp[g]);
+        att_k = max(att_k, gb.y);
+        att_bonus = max(att_bonus, gb.z);
+      }
+    }
+    float d_he = smin(d_skull, d_head_att, att_k);
+    float d_he_out = smin(d_skull, d_head_att, att_k + bonus * att_bonus);
+
+    vec4 g_skull_b = scene.group_blend[1];
+    float d_fur = d_body;
+    float d_out = d_body;
+    if ((uint(g_skull_b.w + 0.5) & GRP_ACTIVE) != 0u) {
+      d_fur = smin(d_fur, d_he, g_skull_b.y);
+      d_out = smin(d_out, d_he_out, g_skull_b.y + bonus * g_skull_b.z);
+    }
+    for (int g = 2; g < 12; g++) {
+      vec4 gb = scene.group_blend[g];
+      uint gf = uint(gb.w + 0.5);
+      if ((gf & GRP_ACTIVE) != 0u && (gf & GRP_HEAD_ATTACHED) == 0u) {
+        d_fur = smin(d_fur, d_grp[g], gb.y);
+        d_out = smin(d_out, d_grp[g], gb.y + bonus * gb.z);
+      }
+    }
 
     out_col.a = ground_shadow(p);
 
@@ -573,7 +545,7 @@ void main() {
         color = tint(p, unit, prim_count);
       }
 
-      for (int i = 0; i < 192; i++) {
+      for (int i = 0; i < 176; i++) {
         if (i >= marks) break;
         Stroke s = scene.strokes[i];
         uint mask = uint(s.more.w + 0.5);
@@ -598,69 +570,36 @@ void main() {
       }
 
       float inner_mask = smoothstep(0.9, 2.7, -d_fur);
-      float ball_fade = 1.0 - smoothstep(0.45, 0.85, scene.screen.z);
       if (inner_mask > 0.02) {
         float stroke_half = 0.66;
-
-        if (abs(d_skull) < stroke_half + 1.0) {
-          vec2 n = safe_norm(g_skull);
-          uint mask_skull = 1u << PART_SKULL;
-          uint mask_he = mask_skull | (1u << PART_EAR_L) | (1u << PART_EAR_R);
-          float z_self = hq_depth(p - n * 0.5, ~mask_skull, prim_count);
-          float z_other = hq_depth(p + n * 0.8, mask_he, prim_count);
-          float edge_step = smoothstep(0.8, 5.0, z_self - z_other);
+        for (int g = 0; g < 12; g++) {
+          vec4 gc = scene.group_crease[g];
+          if (gc.x <= 0.005) continue;
+          float dg = d_grp[g];
+          if (abs(dg) >= stroke_half + 1.0) continue;
+          uint gf = uint(scene.group_blend[g].w + 0.5);
+          if ((gf & GRP_OUTSIDE_SKULL) != 0u && d_skull <= -1.5) continue;
+          float tip_fade = 1.0;
+          if ((gf & GRP_TIP0_FADE) != 0u) {
+            tip_fade = smoothstep(5.0, 13.0, length(p - scene.ears.xy));
+          } else if ((gf & GRP_TIP1_FADE) != 0u) {
+            tip_fade = smoothstep(5.0, 13.0, length(p - scene.ears.zw));
+          }
+          if (tip_fade <= 0.02) continue;
+          vec2 n = safe_norm(grads[g]);
+          uint bit = 1u << uint(g);
+          float z_self = hq_depth(p - n * 0.5, ~bit, prim_count);
+          uint other_mask = uint(gc.w + 0.5);
+          float z_other = hq_depth(p + n * 0.8, other_mask, prim_count);
+          float edge_step = smoothstep(gc.y, gc.z, z_self - z_other);
           if (edge_step > 0.05 && z_other > -1.0e4) {
-            float la = clamp(0.5 + (stroke_half - abs(d_skull)) * unit, 0.0, 1.0);
-            color = mix(color, scene.line.rgb, la * edge_step * inner_mask * mix(0.45, 0.88, ball_fade));
-          }
-        }
-
-        if (ball_fade > 0.02) {
-          float leg_ds[4] = float[4](d_fl, d_fr, d_bl, d_br);
-          vec2 leg_gs[4] = vec2[4](g_fl, g_fr, g_bl, g_br);
-          uint leg_pids[4] = uint[4](PART_LEG_FL, PART_LEG_FR, PART_LEG_BL, PART_LEG_BR);
-          for (int k = 0; k < 4; k++) {
-            float dl = leg_ds[k];
-            if (abs(dl) < stroke_half + 1.0) {
-              uint pid = leg_pids[k];
-              vec2 n = safe_norm(leg_gs[k]);
-              uint bit = 1u << pid;
-              float z_self = hq_depth(p - n * 0.5, ~bit, prim_count);
-              float z_other = hq_depth(p + n * 0.8, bit, prim_count);
-              float edge_step = smoothstep(0.6, 3.6, z_self - z_other);
-              if (edge_step > 0.05 && z_other > -1.0e4) {
-                float la = clamp(0.5 + (stroke_half - abs(dl)) * unit, 0.0, 1.0);
-                color = mix(color, scene.line.rgb, la * edge_step * inner_mask * ball_fade * 0.84);
-              }
-            }
-          }
-
-          float ear_ds[2] = float[2](d_ear_l, d_ear_r);
-          vec2 ear_gs[2] = vec2[2](g_ear_l, g_ear_r);
-          uint ear_pids[2] = uint[2](PART_EAR_L, PART_EAR_R);
-          vec2 ear_tips[2] = vec2[2](scene.ears.xy, scene.ears.zw);
-          bool loose = (flags & LOOSE_EARS) != 0u;
-          for (int k = 0; k < 2; k++) {
-            float de = ear_ds[k];
-            float tip_fade = smoothstep(5.0, 13.0, length(p - ear_tips[k]));
-            if (abs(de) < stroke_half + 1.0 && tip_fade > 0.02 && (loose || d_skull > -1.5)) {
-              uint pid = ear_pids[k];
-              vec2 n = safe_norm(ear_gs[k]);
-              uint bit = 1u << pid;
-              float z_self = hq_depth(p - n * 0.5, ~bit, prim_count);
-              uint other_mask = loose ? bit : (bit | (1u << PART_SKULL));
-              float z_other = hq_depth(p + n * 0.8, other_mask, prim_count);
-              float edge_step = smoothstep(loose ? 0.6 : 3.5, loose ? 3.6 : 11.0, z_self - z_other);
-              if (edge_step > 0.05 && z_other > -1.0e4) {
-                float la = clamp(0.5 + (stroke_half - abs(de)) * unit, 0.0, 1.0);
-                color = mix(color, scene.line.rgb, la * edge_step * tip_fade * inner_mask * ball_fade * 0.80);
-              }
-            }
+            float la = clamp(0.5 + (stroke_half - abs(dg)) * unit, 0.0, 1.0);
+            color = mix(color, scene.line.rgb, la * edge_step * tip_fade * inner_mask * gc.x);
           }
         }
       }
 
-      for (int i = 0; i < 192; i++) {
+      for (int i = 0; i < 176; i++) {
         if (i >= marks) break;
         Stroke s = scene.strokes[i];
         uint mask = uint(s.more.w + 0.5);
@@ -687,7 +626,7 @@ void main() {
     }
   }
 
-  for (int i = 0; i < 192; i++) {
+  for (int i = 0; i < 176; i++) {
     int idx = marks + i;
     if (idx >= all_strokes) break;
     Stroke s = scene.strokes[idx];

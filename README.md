@@ -25,6 +25,7 @@
 | 用力摇晃鼠标 | 转晕摔倒 |
 | 调音量 | 调高时大声张嘴，调低时轻声叫，静音时保留画面。连续调节会延长动作 |
 | 等待加载 | 坐下，额头上转圈。Windows 与 Linux 看忙碌光标，macOS 看正在启动的应用 |
+| 移入弹出菜单 | 右键菜单、二级子菜单或菜单栏下拉菜单内自动平滑缩小并贴近小圆点，移出或关闭菜单后恢复原大小 |
 | 不动 6、13、40 秒 | 坐下、趴下、睡觉 |
 | 坐着待一会儿 | 偶尔侧过身伸个懒腰 |
 | 选择「回窝休息」 | 跑到屏幕角落的窝里睡觉。点击、拖动和滚动都不会唤醒。再次左右快滑（需开启手势）或在菜单中取消「回窝休息」即可唤醒 |
@@ -35,14 +36,18 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 
 每个关节都挂在一根弹簧上，姿势之间是弹过去的，不是切换的。走路和奔跑是真实的步态，脚下有各自的影子。
 
-可以为每只宠物设计点击、连点、拖动、滚动、加载、音量、休息和回窝时的反应。骨骼包用 `[[actions]]` 编排动作和附件，用 `[responses]` 继承、替换、叠加或关闭事件表现，还能调整跟随距离、步态和小习惯。两种包都可以定制窝、道具、特效和内置音效。旧包无需迁移。
+可以为每只宠物设计点击、连点、拖动、滚动、加载、音量、休息和回窝时的反应。骨骼包用 `[[actions]]` 编排动作和附件，用 `[responses]` 继承、替换、叠加或关闭事件表现，还能调整跟随距离、步态、小习惯，以及定制窝、道具、特效和内置音效。旧版 `format = 1` 骨骼包无需迁移。
 
 ## 宠物
 
-宠物是一个文件夹，里面只有数据，没有代码。支持两种：
+宠物是一个只含纯数据 `pet.toml` 的文件夹，没有代码。统一采用 **2.5D 程序化 SDF 骨骼动画引擎**（240Hz 关节弹簧 + 数据驱动 12 组 SDF 着色器），支持多种骨骼形态：
 
-- **骨骼包**：一个 `pet.toml`。适合四足动物，用参数描述外形、耳朵、尾巴、配色、花纹、立体部件、习惯和休息姿势，用关键帧写任意自定义动作。内置黑猫和橘猫也是这种格式。
-- **精灵图包**：一个 `pet.json` 加一张透明底的精灵图。和 Codex 自定义宠物是同一种格式，`~/.codex/pets/` 里的文件夹可以直接装。标准包保留 9 行或带 16 个朝向的 11 行。可选的 Cat Cursor 专用 `catCursor.version = 2` 扩展支持给事件单独配置动画、变体、每帧时长和定位点。
+- **`quadruped`（四足，`format = 1` 或 `2`）**：猫、狗、狐狸、兔子等四足动物。内置黑猫和橘猫也是这种格式。
+- **`biped`（双足，`format = 2`）**：企鹅、小恐龙、Q 版角色等直立形态，带双足步态与双臂/双鳍交互。
+- **`avian`（羽翼，`format = 2`）**：小鸟、猫头鹰、小龙等飞行形态，带 3D 振翅、动态喙与扇形尾羽，快移时展翅飞翔。
+- **`blob`（软体，`format = 2`）**：史莱姆、团子、幽灵等零腿软体，带强弹性挤压拉伸弹跳与惯性晃动。
+
+参见[制作说明](skills/cat-cursor-pet/SKILL.md)。
 
 装好的宠物放在：
 
@@ -54,7 +59,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 
 托盘图标的「宠物」菜单里可以切换宠物、打开宠物文件夹、复制 AI 提示词、导出 AI 技能。
 
-`examples/pets/` 有几只完整的示例宠物：`shiba`（柴犬）、`rabbit`（小白兔）、`lihua-classic`（经典棕狸）、`lihua-socks`（白手套狸花）和 `lihua-silver`（冷调银狸）。试一下：
+`examples/pets/` 有多只不同骨骼形态的示例宠物：`shiba`（柴犬）、`rabbit`（小白兔）、`lihua-classic`（经典棕狸）、`lihua-socks`（白手套狸花）、`lihua-silver`（冷调银狸），以及 `format = 2` 多形态示例 `penguin`（双足小企鹅）、`bluebird`（羽翼小蓝鸟）和 `slime`（软体果冻史莱姆）。试一下：
 
 ```sh
 ./target/release/cat-cursor --check examples/pets/shiba
@@ -103,7 +108,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 | `--pets` | 列出内置和已安装的宠物，坏掉的会标出来 |
 | `--simulate PET SCENARIO` | 用模拟输入查看触发和播放时间线，可选 `idle`、`sleep-cycle`、`rapid-click`、`drag`、`nest`、`interactions`，最长 180 秒 |
 | `--check PET` | 检查宠物；写错的字段名、颜色格式或 TOML 语法直接指出位置，其余取值问题一次列全 |
-| `--preview PET OUT.png [ACTION]` | 把宠物画成一张总览图（含专属窝），单独看窝（传 `nest`）、预览音量反馈（传 `volume`，宠物自定义动作优先），或看某个动作的过程（触发名，或它在文件里的序号，从 1 数起），扩展图集用 `clip:片段名` |
+| `--preview PET OUT.png [ACTION]` | 把宠物画成一张总览图（含专属窝），单独看窝（传 `nest`）、预览音量反馈（传 `volume`，宠物自定义动作优先），或看某个动作的过程（触发名，或它在文件里的序号，从 1 数起） |
 | `--install PET` | 检查后复制到 pets 文件夹，已有同名宠物则更新 |
 | `--install-skill FOLDER` | 把 AI 技能写到 `FOLDER/cat-cursor-pet/SKILL.md` |
 | `--skill` | 打印 AI 提示词/技能全文 |
@@ -116,10 +121,9 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 | `src/cat.rs` | 行为：跟随、休息、反应和宠物自定义动作的调度，与系统无关 |
 | `src/cat/motion.rs`、`src/cat/yarn.rs` | 转向、追赶、步态切换和毛线球运动 |
 | `src/volume.rs`、`src/sound.rs` | 音量事件和可选音效，使用 Sound 生成并剪辑的音效位于 `assets/audio/` |
-| `src/pose.rs` | 骨骼、弹簧、姿势、步态和内置动作的关键帧 |
-| `src/pet.rs` | 宠物文件格式（`pet.toml`、`pet.json`）、校验和打开 |
-| `src/sprite.rs` | 精灵图包的解码、帧播放和状态映射 |
-| `src/figure.rs`、`src/figure.wgsl` | 把骨骼画成宠物：躯干、四肢、头、耳朵、尾巴、花纹、部件和表情；与具体配色无关 |
+| `src/pose.rs`、`src/morphology.rs` | 通用 3D 骨骼、240Hz 关节弹簧，以及多形态驱动器（`quadruped` / `biped` / `avian` / `blob`） |
+| `src/pet.rs` | 宠物文件格式（`pet.toml` v1/v2）、校验和打开 |
+| `src/figure.rs`、`src/figure/morphologies.rs`、`src/figure.wgsl` | 数据驱动的 12 组 2.5D SDF 渲染管线：把不同形态的骨骼画成贴纸风格宠物 |
 | `src/preview.rs` | 把宠物画成多姿势预览图，供 `--preview` 和示例工具共用 |
 | `src/render.rs` | 用 wgpu 绘制（Metal、Direct3D 12、Vulkan / OpenGL ES） |
 | `src/platform/` | 各系统的窗口、鼠标、光标、打开文件夹和剪贴板 |

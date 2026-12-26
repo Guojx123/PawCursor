@@ -7,10 +7,12 @@ use objc2_app_kit::{
     NSApplicationActivationPolicy, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard,
     NSPasteboardTypeString, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
 };
-use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect};
 use objc2_core_graphics::{
     CGDisplayHideCursor, CGDisplayShowCursor, CGError, CGEvent, CGEventSource, CGEventSourceStateID, CGEventType,
-    CGMainDisplayID, CGMouseButton,
+    CGMainDisplayID, CGMouseButton, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
+    CGWindowListOption, kCGNullWindowID, kCGPopUpMenuWindowLevel, kCGWindowAlpha, kCGWindowBounds,
+    kCGWindowIsOnscreen, kCGWindowLayer,
 };
 use objc2_foundation::NSString;
 use std::{
@@ -118,6 +120,80 @@ pub fn pointer() -> Option<DVec2> {
     let event = CGEvent::new(None)?;
     let at = CGEvent::location(Some(&event));
     Some(dvec2(at.x, at.y))
+}
+
+fn is_popup_menu_layer(layer: i32) -> bool {
+    // AppKit NSMenu popups, context menus, submenus, and menu bar dropdowns live at
+    // `kCGPopUpMenuWindowLevel` (101), with nested overlays/submenus occasionally up to +4.
+    (kCGPopUpMenuWindowLevel..=kCGPopUpMenuWindowLevel + 4).contains(&layer)
+}
+
+fn is_popup_menu_bounds(x: f64, y: f64, width: f64, height: f64, at: DVec2) -> bool {
+    if width < 24.0 || height < 16.0 || (width >= 900.0 && height >= 600.0) {
+        return false;
+    }
+    at.x >= x && at.x <= x + width && at.y >= y && at.y <= y + height
+}
+
+/// Whether `at` (in global desktop points) currently hovers an on-screen popup menu
+/// (right-click context menu, submenu, or menu bar / tray dropdown).
+pub fn over_menu(at: DVec2) -> bool {
+    let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else {
+        return false;
+    };
+    let count = list.count();
+    for i in 0..count {
+        // SAFETY: `CGWindowListCopyWindowInfo` returns a CFArray of CFDictionary entries.
+        let dict_ptr = unsafe { list.value_at_index(i) };
+        if dict_ptr.is_null() {
+            continue;
+        }
+        // SAFETY: Each element is a valid CFDictionary for the lifetime of `list`.
+        let dict: &CFDictionary = unsafe { &*dict_ptr.cast() };
+
+        let layer = unsafe {
+            let ptr = dict.value(ptr::from_ref(kCGWindowLayer).cast());
+            (!ptr.is_null()).then(|| &*ptr.cast::<CFNumber>()).and_then(CFNumber::as_i32)
+        };
+        let Some(layer) = layer else { continue };
+        if !is_popup_menu_layer(layer) {
+            continue;
+        }
+
+        let onscreen = unsafe {
+            let ptr = dict.value(ptr::from_ref(kCGWindowIsOnscreen).cast());
+            ptr.is_null() || (&*ptr.cast::<CFBoolean>()).as_bool()
+        };
+        if !onscreen {
+            continue;
+        }
+
+        let alpha = unsafe {
+            let ptr = dict.value(ptr::from_ref(kCGWindowAlpha).cast());
+            if ptr.is_null() { 1.0 } else { (&*ptr.cast::<CFNumber>()).as_f64().unwrap_or(1.0) }
+        };
+        if alpha <= 0.01 {
+            continue;
+        }
+
+        let bounds = unsafe {
+            let ptr = dict.value(ptr::from_ref(kCGWindowBounds).cast());
+            if ptr.is_null() {
+                None
+            } else {
+                let mut rect = CGRect::default();
+                let bounds_dict: &CFDictionary = &*ptr.cast();
+                CGRectMakeWithDictionaryRepresentation(Some(bounds_dict), &mut rect).then_some(rect)
+            }
+        };
+        if let Some(rect) = bounds
+            && is_popup_menu_bounds(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, at)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[repr(C)]
@@ -538,4 +614,54 @@ fn fast_second_press_gets_a_release_even_if_both_polls_saw_a_held_button() {
     assert!(!button.sample(9, true));
     assert!(button.sample(9, false));
     assert!(!button.sample(9, false));
+}
+
+#[test]
+fn popup_menu_layer_and_bounds_match_context_menus() {
+    assert!(is_popup_menu_layer(kCGPopUpMenuWindowLevel));
+    assert!(is_popup_menu_layer(kCGPopUpMenuWindowLevel + 1));
+    assert!(!is_popup_menu_layer(0));
+    assert!(!is_popup_menu_layer(24));
+    assert!(!is_popup_menu_layer(LEVEL as i32));
+
+    assert!(is_popup_menu_bounds(100.0, 200.0, 220.0, 320.0, dvec2(150.0, 250.0)));
+    assert!(!is_popup_menu_bounds(100.0, 200.0, 220.0, 320.0, dvec2(90.0, 250.0)));
+    // Tiny helpers and fullscreen overlays are ignored.
+    assert!(!is_popup_menu_bounds(100.0, 200.0, 12.0, 12.0, dvec2(105.0, 205.0)));
+    assert!(!is_popup_menu_bounds(0.0, 0.0, 1440.0, 900.0, dvec2(500.0, 400.0)));
+
+    // Exercise the live CoreGraphics window list query safely against an off-screen point,
+    // and verify that `kCGWindowLayer` / `kCGWindowBounds` actually decode from system windows.
+    assert!(!over_menu(dvec2(-10_000.0, -10_000.0)));
+    let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    if let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID)
+        && list.count() > 0
+    {
+        let mut decoded = 0;
+        for i in 0..list.count() {
+            let dict_ptr = unsafe { list.value_at_index(i) };
+            if dict_ptr.is_null() {
+                continue;
+            }
+            let dict: &CFDictionary = unsafe { &*dict_ptr.cast() };
+            let layer = unsafe {
+                let ptr = dict.value(ptr::from_ref(kCGWindowLayer).cast());
+                (!ptr.is_null()).then(|| &*ptr.cast::<CFNumber>()).and_then(CFNumber::as_i32)
+            };
+            let bounds = unsafe {
+                let ptr = dict.value(ptr::from_ref(kCGWindowBounds).cast());
+                if ptr.is_null() {
+                    None
+                } else {
+                    let mut rect = CGRect::default();
+                    let bounds_dict: &CFDictionary = &*ptr.cast();
+                    CGRectMakeWithDictionaryRepresentation(Some(bounds_dict), &mut rect).then_some(rect)
+                }
+            };
+            if layer.is_some() && bounds.is_some() {
+                decoded += 1;
+            }
+        }
+        assert!(decoded > 0, "expected to decode at least one CoreGraphics window entry");
+    }
 }

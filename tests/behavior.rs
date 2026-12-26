@@ -126,13 +126,13 @@ fn floating_wing_and_wink_change_the_rendered_geometry() {
     for _ in 0..3 {
         c.update(0.2, Input::default());
     }
-    let count = || p.figure(&c, &Default::default()).prims.len();
+    let count = || p.figure(&c).prims.len();
     let before = count();
     assert!(c.pose.paws[0].y > 6.);
     c.perform(0);
     c.update(0.25, Input::default());
     c.update(0.25, Input::default());
-    assert_eq!(p.figure(&c, &Default::default()).prims.len() + 1, before);
+    assert_eq!(p.figure(&c).prims.len() + 1, before);
     assert!(c.pose.eye_delta[0] < -0.75 && c.pose.eye_delta[1] == 0.);
 }
 
@@ -149,7 +149,7 @@ fn feedback_draws_effects_and_optional_drag_props_without_leaking() {
         input.pointer.x = 40.;
         c.update(0.12, input);
         assert!(c.fired(Trigger::Drag));
-        let figure = p.figure(&c, &Default::default());
+        let figure = p.figure(&c);
         assert!(!figure.overflowed);
         counts.push(figure.strokes.len());
         c.update(0.1, input);

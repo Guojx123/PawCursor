@@ -2,11 +2,7 @@
 //! for the AI that makes them for somebody.
 
 use crate::{pets, skill};
-use cat_cursor::{
-    pet::{Look, Pet},
-    preview,
-    render::Renderer,
-};
+use cat_cursor::{pet::Pet, preview, render::Renderer};
 use std::path::{self, Path, PathBuf};
 
 pub const USAGE: &str = "\
@@ -26,8 +22,7 @@ an installed pet:
                                  or interactions
   --check PET                    say what is wrong with it
   --preview PET OUT.png [ACTION] draw it in all its poses, its nest ('nest'), or
-                                 volume feedback ('volume'), an action by trigger or number,
-                                 or a sprite animation ('clip:NAME')
+                                 volume feedback ('volume'), or an action by trigger or number
   --install PET                  check it, and copy it to the pets folder
   --install-skill FOLDER         put the skill for making pets with an AI there
   --skill                        print that skill, to paste it somewhere";
@@ -47,15 +42,16 @@ fn open(text: &str) -> Result<Pet, String> {
 }
 
 fn about(pet: &Pet) -> String {
-    let kind = match &pet.look {
-        Look::Rig(rig) => {
-            let actions: Vec<&str> = pet.manner.actions.iter().map(|a| a.on.name()).collect();
-            let actions = if actions.is_empty() { "none of its own".into() } else { actions.join(", ") };
-            format!("skeleton, {} parts, {} marks, actions: {actions}", rig.parts.len(), rig.marks.len())
-        }
-        Look::Sheet(atlas) => format!("sprite sheet of {}x{}", atlas.size[0], atlas.size[1]),
-    };
-    format!("{} ({}): {kind}", pet.id, pet.name)
+    let actions: Vec<&str> = pet.manner.actions.iter().map(|a| a.on.name()).collect();
+    let actions = if actions.is_empty() { "none of its own".into() } else { actions.join(", ") };
+    format!(
+        "{} ({}): {} skeleton, {} parts, {} marks, actions: {actions}",
+        pet.id,
+        pet.name,
+        pet.rig.morphology.name(),
+        pet.rig.parts.len(),
+        pet.rig.marks.len()
+    )
 }
 
 /// The number in its file of the action called `text`.
@@ -71,9 +67,7 @@ fn action(pet: &Pet, text: &str) -> Result<usize, String> {
 fn draw(pet: &str, out: &str, only: Option<&str>) -> Result<String, String> {
     let pet = open(pet)?;
     let (mut renderer, _) = Renderer::new(None).map_err(|e| e.to_string())?;
-    let preview = if let Some(id) = only.and_then(|s| s.strip_prefix("clip:")) {
-        preview::preview_clip(&mut renderer, &pet, id)?
-    } else if only == Some("nest") {
+    let preview = if only == Some("nest") {
         preview::preview_nest(&mut renderer, &pet).map_err(|e| e.to_string())?
     } else if only == Some("volume") && !pet.manner.actions.iter().any(|a| a.on.name() == "volume") {
         preview::preview_volume(&mut renderer, &pet).map_err(|e| e.to_string())?
@@ -156,7 +150,7 @@ mod tests {
     fn checks_pets() {
         assert_eq!(
             run(&["--check", "black"]),
-            Some(Ok("ok: black (黑猫): skeleton, 0 parts, 0 marks, actions: none of its own".into()))
+            Some(Ok("ok: black (黑猫): quadruped skeleton, 0 parts, 0 marks, actions: none of its own".into()))
         );
         assert!(run(&["--check", "no/such/pet"]).is_some_and(|r| r.is_err()));
         let pet = Pet::built_in("black").expect("it is built in");

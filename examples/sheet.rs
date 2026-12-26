@@ -97,10 +97,9 @@ fn nest(out: &Path, names: &[String]) -> Result<(), Box<dyn Error>> {
     let mut sheet = Sheet::grey(tile * names.len() as u32, tile * 2);
     for (slot, name) in names.iter().enumerate() {
         let pet = pet(name)?;
-        renderer.set_atlas(pet.atlas());
         let bed = renderer.image(&pet.nest_figure(1.0), ANCHOR * UNIT, UNIT, tile)?;
         let actor = Actor::in_nest(&pet.manner);
-        let fig = renderer.image(&pet.figure(&actor.cat, &actor.player), ANCHOR * UNIT, UNIT, tile)?;
+        let fig = renderer.image(&pet.figure(&actor.cat), ANCHOR * UNIT, UNIT, tile)?;
         let x = slot as u32 * tile;
         sheet.put(x, 0, tile, &bed);
         sheet.put(x, tile, tile, &bed);
@@ -134,7 +133,6 @@ fn tray(out: &Path, names: &[String]) -> Result<(), Box<dyn Error>> {
     let mut sheet = Sheet::new(SIDE * (names.len() as u32 + 1), SIDE, [104, 118, 140]);
     for (slot, name) in names.iter().enumerate() {
         let pet = pet(name)?;
-        renderer.set_atlas(pet.atlas());
         sheet.put(slot as u32 * SIDE, 0, SIDE, &renderer.fitted(&pet.icon(), fill, SIDE)?);
     }
     let frame = |i: u32| {
@@ -168,13 +166,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let unit: f32 = arg(4).map_or(Ok(1.4), str::parse)?;
     let rows: Vec<_> = rows(&pet.manner).into_iter().skip(first).take(count).collect();
     let (mut renderer, _) = Renderer::new(None)?;
-    renderer.set_atlas(pet.atlas());
     let tile = (HALF_SIZE * 2.0 * unit) as u32;
     let mut sheet = Sheet::grey(tile * COLUMNS as u32, tile * rows.len() as u32);
     let mut most = 0;
     for (y, row) in rows.iter().enumerate() {
-        for (x, Actor { cat, player, .. }) in row.iter().enumerate() {
-            let mut figure = pet.figure(cat, player);
+        for (x, Actor { cat, .. }) in row.iter().enumerate() {
+            let mut figure = pet.figure(cat);
             most = most.max(figure.strokes.len());
             // The point the mouse is at, too.
             let point = to_screen(cat.target() - cat.at, 0.0);

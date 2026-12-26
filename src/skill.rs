@@ -73,7 +73,11 @@ mod tests {
     #[test]
     fn its_examples_work() {
         let all = blocks("toml");
-        let whole: Vec<&str> = all.iter().map(String::as_str).filter(|b| b.starts_with("format = 1")).collect();
+        let whole: Vec<&str> = all
+            .iter()
+            .map(String::as_str)
+            .filter(|b| b.starts_with("format = 1") || b.starts_with("format = 2"))
+            .collect();
         assert!(!whole.is_empty());
         for text in whole {
             Pet::from_toml("example", text).unwrap_or_else(|e| panic!("{e}\nin\n{text}"));
@@ -87,20 +91,6 @@ mod tests {
     }
 
     #[test]
-    fn sprite_examples_are_valid_json_and_extensions() {
-        let sheets = blocks("json");
-        assert!(!sheets.is_empty());
-        for block in sheets {
-            let json: serde_json::Value = serde_json::from_str(&block).unwrap();
-            assert!(json["spritesheetPath"].is_string() && json["displayName"].is_string());
-            if let Some(data) = json.get("catCursor") {
-                let lib: cat_cursor::sprite::Library = serde_json::from_value(data.clone()).unwrap();
-                lib.validate().unwrap();
-            }
-        }
-    }
-
-    #[test]
     fn knows_every_trigger_and_channel() {
         let names = Trigger::ALL
             .iter()
@@ -110,8 +100,5 @@ mod tests {
             .chain(NestBadge::ALL.iter().map(|b| b.name()));
         let missing: Vec<&str> = names.filter(|name| !TEXT.contains(&format!("`{name}`"))).collect();
         assert!(missing.is_empty(), "{missing:?}");
-        for row in cat_cursor::sprite::ROWS {
-            assert!(TEXT.contains(&format!("`{}`", row.0)), "{}", row.0);
-        }
     }
 }

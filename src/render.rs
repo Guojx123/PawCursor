@@ -1,7 +1,6 @@
 //! Draws figures on the GPU, in windows or in an image.
 
-use crate::figure::{Figure, GROUPS, MAX_PRIMS, MAX_STROKES, Prim, Stroke};
-use crate::sprite::Atlas;
+use crate::figure::{Figure, GROUPS, MAX_GROUPS, MAX_PRIMS, MAX_STROKES, Prim, Stroke};
 use bytemuck::Zeroable;
 use glam::{Vec2, vec2};
 use std::{collections::HashMap, fmt};
@@ -17,10 +16,10 @@ struct Scene {
     ears: [f32; 4],
     bounds: [f32; 4],
     screen: [f32; 4],
-    sprite_from: [f32; 4],
-    sprite_to: [f32; 4],
     tints: [[f32; 4]; GROUPS],
     pads: [[f32; 4]; 4],
+    group_blend: [[f32; 4]; MAX_GROUPS],
+    group_crease: [[f32; 4]; MAX_GROUPS],
     prims: [Prim; MAX_PRIMS],
     strokes: [Stroke; MAX_STROKES],
 }
@@ -62,53 +61,6 @@ pub enum Drawn {
     NotNow,
 }
 
-/// Puts an image and its smaller levels, premultiplied, where the shader can read them.
-fn upload(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    layout: &wgpu::BindGroupLayout,
-    [width, height]: [u32; 2],
-    levels: &[&[u8]],
-) -> wgpu::BindGroup {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        mip_level_count: levels.len() as u32,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    for (level, pixels) in levels.iter().enumerate() {
-        let (width, height) = (width >> level, height >> level);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo { mip_level: level as u32, ..texture.as_image_copy() },
-            pixels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
-    }
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        ..Default::default()
-    });
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())),
-            },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-        ],
-    })
-}
-
 pub struct Renderer {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -116,9 +68,6 @@ pub struct Renderer {
     queue: wgpu::Queue,
     shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
-    sheet_layout: wgpu::BindGroupLayout,
-    /// The sprite sheet to draw from, or a single empty pixel.
-    sheet: wgpu::BindGroup,
     pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
 }
 
@@ -168,38 +117,9 @@ impl Renderer {
                 count: None,
             }],
         });
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty,
-            count: None,
-        };
-        let sheet_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[
-                entry(
-                    0,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                entry(1, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            ],
-        });
-        let sheet = upload(&device, &queue, &sheet_layout, [1, 1], &[&[0; 4]]);
         let pipelines = HashMap::new();
-        let renderer =
-            Renderer { instance, adapter, device, queue, shader, layout, sheet_layout, sheet, pipelines };
+        let renderer = Renderer { instance, adapter, device, queue, shader, layout, pipelines };
         Ok((renderer, surface))
-    }
-
-    /// Sets the sheet that figures with a sprite are drawn from.
-    pub fn set_atlas(&mut self, atlas: Option<&Atlas>) {
-        let levels: Vec<&[u8]> = atlas.map_or(vec![&[0; 4]], |a| a.levels.iter().map(Vec::as_slice).collect());
-        let size = atlas.map_or([1, 1], |a| a.size);
-        self.sheet = upload(&self.device, &self.queue, &self.sheet_layout, size, &levels);
     }
 
     pub fn surface(&self, target: wgpu::SurfaceTarget<'static>) -> Result<wgpu::Surface<'static>, Error> {
@@ -254,7 +174,7 @@ impl Renderer {
 
     fn prepare(&mut self, format: wgpu::TextureFormat) {
         let (device, shader) = (&self.device, &self.shader);
-        let layouts = [Some(&self.layout), Some(&self.sheet_layout)];
+        let layouts = [Some(&self.layout)];
         self.pipelines.entry(format).or_insert_with(|| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
@@ -318,15 +238,15 @@ impl Renderer {
         scene.line = [figure.line[0], figure.line[1], figure.line[2], figure.pads.len().min(4) as f32];
         scene.ears = [figure.ear_tips[0].x, figure.ear_tips[0].y, figure.ear_tips[1].x, figure.ear_tips[1].y];
         scene.bounds = figure_bounds(figure);
-        let flags = [figure.tinted, figure.extras, figure.loose_ears, figure.sprite.is_some()];
+        let flags = [figure.tinted, figure.extras];
         let flags: u32 = flags.iter().enumerate().map(|(i, &on)| u32::from(on) << i).sum();
         scene.screen = [inv_size, inv_size, figure.ball, flags as f32];
-        let sprite = figure.sprite.unwrap_or_default();
-        (scene.sprite_from, scene.sprite_to) = (sprite.from, sprite.to);
         scene.tints = figure.tints.map(|[r, g, b]| [r, g, b, 1.0]);
         for (to_pad, from_pad) in scene.pads.iter_mut().zip(&figure.pads) {
             *to_pad = *from_pad;
         }
+        scene.group_blend = figure.group_blend;
+        scene.group_crease = figure.group_crease;
         scene.prims[..prim_count].copy_from_slice(&figure.prims[..prim_count]);
         scene.strokes[..stroke_count].copy_from_slice(&figure.strokes[..stroke_count]);
         self.queue.write_buffer(&to.buffer, 0, bytemuck::bytes_of(&scene));
@@ -346,7 +266,6 @@ impl Renderer {
         });
         pass.set_pipeline(&self.pipelines[&format]);
         pass.set_bind_group(0, &to.group, &[]);
-        pass.set_bind_group(1, &self.sheet, &[]);
         pass.draw(0..6, 0..1);
         drop(pass);
         encoder

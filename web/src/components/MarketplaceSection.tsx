@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Download, Heart, LogOut, Pencil, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import { COPY, type Lang } from '../i18n/translations';
 import type { WasmPetEngine } from '../engine/wasmEngine';
-import type { MarketplacePet, PetKind } from '../types/pet';
+import type { MarketplacePet } from '../types/pet';
 import { PetStickerPreview } from './PetStickerPreview';
 
 interface Props {
@@ -37,7 +37,6 @@ export function MarketplaceSection({
   const t = COPY[lang].market;
   const tAdmin = COPY[lang].admin;
   const [query, setQuery] = useState('');
-  const [kindFilter, setKindFilter] = useState<'all' | PetKind>('all');
   const [sortBy, setSortBy] = useState<'popular' | 'newest' | 'downloads'>('popular');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -46,7 +45,6 @@ export function MarketplaceSection({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = pets.filter((pet) => {
-      if (kindFilter !== 'all' && pet.kind !== kindFilter) return false;
       if (!q) return true;
       return (
         pet.name.toLowerCase().includes(q) ||
@@ -60,7 +58,7 @@ export function MarketplaceSection({
       if (sortBy === 'downloads') return b.downloads - a.downloads;
       return b.likes - a.likes || b.downloads - a.downloads;
     });
-  }, [pets, query, kindFilter, sortBy]);
+  }, [pets, query, sortBy]);
 
   return (
     <section className="mx-auto min-h-[calc(100dvh-108px)] max-w-6xl px-5 py-8 sm:px-8 sm:py-10">
@@ -95,35 +93,6 @@ export function MarketplaceSection({
         </div>
 
         <div className="flex max-w-full flex-wrap items-center gap-2.5">
-          <div
-            role="tablist"
-            aria-label="Format filter"
-            className="inline-flex divide-x divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] type-sm"
-          >
-            {(
-              [
-                ['all', t.filterAll],
-                ['rig', t.filterRig],
-                ['sheet', t.filterSheet],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                aria-selected={kindFilter === value}
-                onClick={() => setKindFilter(value)}
-                className={`px-3 py-1.5 font-medium transition-colors duration-150 ${
-                  kindFilter === value
-                    ? 'bg-[var(--text-primary)] text-white'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as 'popular' | 'newest' | 'downloads')}

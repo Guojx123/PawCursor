@@ -75,11 +75,9 @@ EOF
   rm -rf "$DIST/PawCursor.app"
   cp -R "$app" "$DIST/PawCursor.app"
 
-  # Build compressed .dmg with /Applications symlink for drag-to-install
-  ln -s /Applications "$stage/Applications"
+  # Build styled compressed .dmg with Retina background and Applications drop target
   local dmg="$DIST/PawCursor-macos-${arch_label}.dmg"
-  rm -f "$dmg"
-  hdiutil create -volname "PawCursor" -srcfolder "$stage" -ov -format UDZO "$dmg"
+  "$ROOT/scripts/build-dmg.sh" "$DIST/PawCursor.app" "$dmg" "PawCursor"
   rm -rf "$stage"
 }
 
