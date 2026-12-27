@@ -1,7 +1,10 @@
 //! Input edges are independent of the built-in reactions. A replaced gesture
 //! must not disable tracking, rest transitions or the nest command itself.
 use super::*;
-use crate::{pet::Response, volume::Change};
+use crate::{
+    pet::{Cue, Response},
+    volume::Change,
+};
 use Trigger::*;
 
 #[derive(Clone, Default)]
@@ -353,5 +356,96 @@ impl Cat {
             }
         }
         candidates.last().map(|v| v.0)
+    }
+}
+
+/// Rising edges and cue selection, independent of the platform audio device.
+#[derive(Default)]
+pub struct CueEvents {
+    contact: bool,
+    brushing: bool,
+    fallen: bool,
+    purring: bool,
+    sleeping: bool,
+    voice_wait: f32,
+    pub source: Option<Cue>,
+    event_wait: f32,
+}
+impl CueEvents {
+    pub fn muted(cat: &Cat) -> bool {
+        cat.feedback().silent
+            || cat
+                .volume
+                .is_some_and(|v| matches!(v.change, Change::Muted | Change::ToggleMute) || v.level == Some(0.0))
+    }
+
+    pub fn ended(&self, cue: Option<Cue>) -> bool {
+        (cue == Some(Cue::Purr) && !self.purring) || (cue == Some(Cue::Sleep) && !self.sleeping)
+    }
+
+    /// Preserve the original cue for hosts that stop a remapped loop by source.
+    pub fn step(&mut self, cat: &Cat, dt: f32, volume_changed: bool, event_cooldown: f32) -> Option<Cue> {
+        let cue = self.original(cat, dt, volume_changed);
+        let f = cat.feedback();
+        self.source = None;
+        self.event_wait = (self.event_wait - dt).max(0.);
+        if f.silent {
+            return None;
+        }
+        if let Some(&sound) = f.event_sounds.iter().rev().find_map(|(t, c)| cat.fired(*t).then_some(c)) {
+            if self.event_wait > 0. || sound == Cue::Off {
+                return None;
+            }
+            self.event_wait = event_cooldown;
+            return Some(sound);
+        }
+        self.source = cue;
+        cue.map(|c| f.sounds.get(&c).copied().unwrap_or(c)).filter(|c| *c != Cue::Off)
+    }
+    fn original(&mut self, cat: &Cat, dt: f32, volume_changed: bool) -> Option<Cue> {
+        let edge = |was: &mut bool, now| !std::mem::replace(was, now) && now;
+        let pat = edge(&mut self.contact, cat.impact > 0.45);
+        let brush = edge(&mut self.brushing, cat.ball > 0.35 || cat.stretch > 0.5);
+        let fall = edge(&mut self.fallen, cat.fall > 0.75);
+        let purr = edge(&mut self.purring, cat.purr > 0.35 || cat.hearts > 0.35);
+        let sleep = edge(&mut self.sleeping, cat.sleep > 0.9);
+        self.voice_wait = (self.voice_wait - dt).max(0.0);
+        if volume_changed
+            && let Some(event) = cat.volume
+            && self.voice_wait == 0.0
+            && !matches!(event.change, Change::Muted | Change::ToggleMute)
+            && event.level != Some(0.0)
+        {
+            self.voice_wait = 1.35;
+            return Some(if event.loud() { Cue::Meow } else { Cue::Mew });
+        }
+        if pat {
+            Some(Cue::Pat)
+        } else if fall {
+            Some(Cue::Fall)
+        } else if brush {
+            Some(Cue::Brush)
+        } else if purr {
+            Some(Cue::Purr)
+        } else if sleep {
+            Some(Cue::Sleep)
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+fn cue_cooldown_is_a_host_policy() {
+    let mut cat = Cat::new(Vec2::ZERO);
+    let mut manner = Manner::default();
+    manner.feedback.event_sounds.insert(Trigger::Loading, Cue::Purr);
+    cat.set_manner(Arc::new(manner));
+    cat.emit_feedback(Trigger::Loading);
+    let mut desktop = CueEvents::default();
+    let mut web = CueEvents::default();
+    for (dt, ready) in [(0.02, true), (0.02, false), (0.1, true)] {
+        assert_eq!(web.step(&cat, dt, false, 0.), Some(Cue::Purr));
+        assert_eq!(desktop.step(&cat, dt, false, 0.08), ready.then_some(Cue::Purr));
     }
 }

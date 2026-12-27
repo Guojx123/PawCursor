@@ -12,32 +12,19 @@ interface Props {
 }
 
 /**
- * Renders a crisp die-cut sticker preview of any rig or sprite pet
+ * Renders a crisp die-cut sticker preview of a pet
  * using the shared offscreen WebGL2 renderer inside WasmPetEngine.
  */
 export function PetStickerPreview({ engine, pet, mode = 3, sizePx = 280, className = '', alt }: Props) {
   const [src, setSrc] = useState<string | null>(pet.previewUrl && mode === 3 ? pet.previewUrl : null);
 
   useEffect(() => {
-    let cancelled = false;
-    if (pet.previewUrl && mode === 3 && !pet.tomlText) {
-      setSrc(pet.previewUrl);
-      return;
-    }
-    if (!engine) return;
-
-    const run = async () => {
+    if (engine && pet.tomlText) {
       const cacheKey = `${pet.id}:${pet.createdAt}`;
-      if (pet.tomlText) {
-        const rendered = engine.renderTomlPreview(pet.tomlText, mode, sizePx, cacheKey);
-        if (!cancelled && rendered) setSrc(rendered);
-      }
-    };
-
-    void run();
-    return () => {
-      cancelled = true;
-    };
+      setSrc(engine.renderTomlPreview(pet.tomlText, mode, sizePx, cacheKey));
+    } else {
+      setSrc(mode === 3 ? pet.previewUrl ?? null : null);
+    }
   }, [engine, pet, mode, sizePx]);
 
   if (!src) {

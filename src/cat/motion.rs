@@ -69,16 +69,18 @@ impl Cat {
             self.dash = 0.0;
         }
         let before = self.at;
-        let gap = self.pointer - self.at;
-        let reach = self.manner.motion.follow_distance;
-        let resting = self.resting();
+        let chasing = self.chasing_yarn();
+        let target = self.chase_target();
+        let gap = target - self.at;
+        let reach = if chasing { 24.0 } else { self.manner.motion.follow_distance };
+        let resting = self.resting() && !chasing;
         let side = if self.way.cos() < -0.01 { 1.0 } else { -1.0 };
         let face = FRAC_PI_2 + side * 0.65;
-        let stopped = (self.still > 0.46 || self.loading > 0.1) && self.dash == 0.0;
-        let calling = self.meow.is_some() && self.pace < 25.0;
+        let stopped = !chasing && (self.still > 0.46 || self.loading > 0.1) && self.dash == 0.0;
+        let calling = self.meow.is_some() && self.pace < 25.0 && !chasing;
         let goal = if matches!(self.act, Some((Act::Stretch, _))) {
             FRAC_PI_2 + side * 1.05
-        } else if self.aims() && gap.length() > 4.0 {
+        } else if (self.aims() || chasing) && gap.length() > 4.0 {
             gap.to_angle()
         } else if calling {
             FRAC_PI_2 + side * 0.22
@@ -90,7 +92,7 @@ impl Cat {
             self.way
         };
         if !self.stays() || matches!(self.act, Some((Act::Stretch, _))) {
-            let rate = if self.aims() || calling {
+            let rate = if self.aims() || calling || chasing {
                 19.0
             } else if stopped {
                 5.5
@@ -107,7 +109,7 @@ impl Cat {
             self.yaw_rate = 0.0;
         }
         if !resting && !self.stays() {
-            // Pull only when the cursor has cleared the nose. Inside reach,
+            // Pull only when the target has cleared the nose. Inside reach,
             // give the cat time to pivot and step aside instead of backing up.
             let dist = gap.length();
             let pull = (dist - reach).max(0.0);
@@ -118,12 +120,17 @@ impl Cat {
                 if pull - step < 4.0 {
                     self.dash = 0.0;
                 }
+            } else if chasing {
+                // Run briskly after the rolling toy ball (capped so you enjoy watching the sprint!).
+                let desired = gap.normalize_or_zero() * pull * (1.0 - (-11.0 * dt).exp());
+                let step = desired.clamp_length_max(980.0 * dt);
+                self.at += step;
             } else {
                 let rate = if self.dragging { 44.0 } else { 32.0 };
                 self.at += gap.normalize_or_zero() * pull * (1.0 - (-rate * dt).exp());
                 let orbit = stopped || calling || (self.pace < 130.0 && self.yaw_rate.abs() > 0.8 && self.still < 0.05);
                 let angle = if orbit { self.heading } else { self.way };
-                let mut residual = self.pointer - self.at - dir(angle) * reach;
+                let mut residual = target - self.at - dir(angle) * reach;
                 // A little clearance for the pointer during a fast horizontal pivot.
                 if !orbit && self.way.sin().abs() < 0.25 && self.turn_side != 0.0 {
                     residual.y -= self.heading.sin().max(0.0) * 13.0;
@@ -133,7 +140,7 @@ impl Cat {
                 self.at += shift.clamp_length_max(limit * dt);
             }
         }
-        if !resting && self.dash == 0.0 {
+        if !resting && self.dash == 0.0 && !chasing {
             // Keep normal walking and the pet's chosen stand-off intact.
             // Compress only the extra screen-space lag, smoothly approaching
             // twice the slack. A shake can play in place within a wider area.

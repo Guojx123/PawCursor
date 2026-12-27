@@ -3,6 +3,7 @@ use cat_cursor::volume::{Change, Volume};
 mod output;
 use glam::{DVec2, dvec2};
 use std::{
+    env, io,
     os::windows::process::CommandExt,
     path::PathBuf,
     process::Command,
@@ -14,13 +15,23 @@ use std::{
     thread,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::{CreateBitmap, DeleteObject, MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
+    Foundation::{
+        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT,
+        S_OK, WPARAM,
+    },
+    Graphics::Gdi::{
+        CreateBitmap, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+        MonitorFromPoint, MonitorFromWindow,
+    },
     System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE},
     System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
     System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
     System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
     System::Ole::CF_UNICODETEXT,
+    System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+        RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    },
     System::Threading::{CREATE_NO_WINDOW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -32,14 +43,19 @@ use windows_sys::Win32::{
             RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEMOUSE,
             RegisterRawInputDevices,
         },
+        Shell::{
+            QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, QUERY_USER_NOTIFICATION_STATE,
+            SHQueryUserNotificationState, ShellExecuteW,
+        },
         WindowsAndMessaging::{
             CURSORINFO, CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyCursor, DispatchMessageW, GA_ROOT,
-            GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorInfo, GetCursorPos, GetIconInfo, GetMessageW,
-            GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HCURSOR, HWND_MESSAGE, HWND_TOPMOST, ICONINFO,
-            IDC_APPSTARTING, IDC_ARROW, IDC_WAIT, LoadCursorW, MSG, OCR_APPSTARTING, OCR_NORMAL, RI_MOUSE_HWHEEL,
-            RI_MOUSE_WHEEL, RegisterClassW, SM_SWAPBUTTON, SPI_SETCURSORS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorInfo, GetCursorPos, GetForegroundWindow,
+            GetIconInfo, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+            HCURSOR, HWND_MESSAGE, HWND_TOPMOST, ICONINFO, IDC_APPSTARTING, IDC_ARROW, IDC_WAIT, IsIconic,
+            IsWindowVisible, LoadCursorW, MSG, OCR_APPSTARTING, OCR_NORMAL, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL,
+            RegisterClassW, SM_SWAPBUTTON, SPI_SETCURSORS, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
             SetSystemCursor, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_INPUT, WNDCLASSW, WS_CAPTION,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME, WindowFromPoint,
         },
     },
 };
@@ -106,6 +122,126 @@ pub fn attach_console() {
 
 pub fn open_folder(folder: PathBuf) {
     let _ = Command::new("explorer").arg(folder).spawn();
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+pub fn open_url(url: &str) {
+    let url = wide(url);
+    let op = wide("open");
+    // SAFETY: `op` and `url` are null-terminated UTF-16 strings that outlive the call.
+    unsafe {
+        ShellExecuteW(null_mut(), op.as_ptr(), url.as_ptr(), null(), null(), SW_SHOWNORMAL);
+    }
+}
+
+const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "PawCursor";
+
+fn autostart_command_for(exe: &std::path::Path) -> String {
+    format!("\"{}\"", exe.display())
+}
+
+fn read_autostart_value() -> Option<String> {
+    let subkey = wide(RUN_SUBKEY);
+    let value_name = wide(RUN_VALUE);
+    let mut key: HKEY = null_mut();
+    // SAFETY: pointers are valid and `key` is closed before returning.
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut kind = 0u32;
+        let mut bytes = 0u32;
+        let status = RegQueryValueExW(key, value_name.as_ptr(), null(), &mut kind, null_mut(), &mut bytes);
+        if status != ERROR_SUCCESS || kind != REG_SZ || bytes < 2 {
+            RegCloseKey(key);
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+        let status = RegQueryValueExW(key, value_name.as_ptr(), null(), &mut kind, buf.as_mut_ptr().cast(), &mut bytes);
+        RegCloseKey(key);
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let text = String::from_utf16_lossy(&buf[..len]);
+        (!text.trim().is_empty()).then_some(text)
+    }
+}
+
+pub fn autostart_enabled() -> bool {
+    read_autostart_value().is_some()
+}
+
+pub fn set_autostart(enabled: bool) -> io::Result<()> {
+    let subkey = wide(RUN_SUBKEY);
+    let value_name = wide(RUN_VALUE);
+    if !enabled {
+        let mut key: HKEY = null_mut();
+        // SAFETY: pointers are valid and `key` is closed if opened.
+        let status = unsafe {
+            let open = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut key);
+            if open == ERROR_FILE_NOT_FOUND {
+                return Ok(());
+            }
+            if open != ERROR_SUCCESS {
+                return Err(io::Error::from_raw_os_error(open as i32));
+            }
+            let del = RegDeleteValueW(key, value_name.as_ptr());
+            RegCloseKey(key);
+            del
+        };
+        return if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(status as i32))
+        };
+    }
+
+    let exe = env::current_exe()?;
+    let data = wide(&autostart_command_for(&exe));
+    let mut key: HKEY = null_mut();
+    // SAFETY: pointers are valid, byte size matches UTF-16 buffer including NUL, and `key` is closed.
+    let status = unsafe {
+        let open = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            null(),
+            &mut key,
+            null_mut(),
+        );
+        if open != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(open as i32));
+        }
+        let set = RegSetValueExW(
+            key,
+            value_name.as_ptr(),
+            0,
+            REG_SZ,
+            data.as_ptr().cast(),
+            (data.len() * size_of::<u16>()) as u32,
+        );
+        RegCloseKey(key);
+        set
+    };
+    if status == ERROR_SUCCESS { Ok(()) } else { Err(io::Error::from_raw_os_error(status as i32)) }
+}
+
+/// Refreshes the Run registry entry when the executable was moved to a new location.
+pub fn sync_autostart() {
+    let Some(existing) = read_autostart_value() else { return };
+    let Ok(exe) = env::current_exe() else { return };
+    let desired = autostart_command_for(&exe);
+    if existing != desired {
+        let _ = set_autostart(true);
+    }
 }
 
 /// Puts `text` on the clipboard.
@@ -242,6 +378,96 @@ pub fn over_menu(at: DVec2) -> bool {
                     let h = rect.bottom - rect.top;
                     return w >= 24 && h >= 16 && !(w >= 1400 && h >= 900);
                 }
+            }
+        }
+    }
+    false
+}
+
+fn is_shell_desktop_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "Windows.UI.Core.CoreWindow"
+            | "ForegroundStaging"
+            | "MultitaskingViewFrame"
+    )
+}
+
+fn is_framed_desktop_window(style: u32) -> bool {
+    (style & WS_CAPTION) == WS_CAPTION && (style & WS_THICKFRAME) != 0
+}
+
+fn rect_covers_monitor(rect: RECT, monitor: RECT) -> bool {
+    rect.left <= monitor.left + 1
+        && rect.top <= monitor.top + 1
+        && rect.right >= monitor.right - 1
+        && rect.bottom >= monitor.bottom - 1
+}
+
+fn window_is_fullscreen_on(hwnd: HWND, monitor: HMONITOR, monitor_rect: RECT, own_pid: u32) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    // SAFETY: Win32 window queries handle arbitrary/stale HWNDs safely.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == own_pid {
+            return false;
+        }
+        if window_class(hwnd).is_some_and(|class| is_shell_desktop_class(&class)) {
+            return false;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        if is_framed_desktop_window(style) {
+            return false;
+        }
+        if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor {
+            return false;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut rect) != 0 && rect_covers_monitor(rect, monitor_rect)
+    }
+}
+
+/// Whether a fullscreen game, video player, or presentation is active on the pointer's monitor.
+pub fn is_fullscreen(at: DVec2) -> bool {
+    let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
+    // SAFETY: `state` is a valid out pointer.
+    if unsafe { SHQueryUserNotificationState(&mut state) } == S_OK
+        && matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+    {
+        return true;
+    }
+    let point = POINT { x: at.x as i32, y: at.y as i32 };
+    let own_pid = std::process::id();
+    // SAFETY: monitor and window handles are queried and validated before use.
+    unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() {
+            return false;
+        }
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return false;
+        }
+        let fg = GetForegroundWindow();
+        if window_is_fullscreen_on(fg, monitor, info.rcMonitor, own_pid) {
+            return true;
+        }
+        let under = WindowFromPoint(point);
+        if !under.is_null() {
+            let root = GetAncestor(under, GA_ROOT);
+            let target = if root.is_null() { under } else { root };
+            if target != fg && window_is_fullscreen_on(target, monitor, info.rcMonitor, own_pid) {
+                return true;
             }
         }
     }
@@ -567,5 +793,20 @@ mod tests {
         for other in ["", "CabinetWClass", "Notepad", "Chrome_WidgetWin_1"] {
             assert!(!is_menu_class(other), "{other}");
         }
+    }
+
+    #[test]
+    fn recognizes_fullscreen_bounds_and_ignores_shell_windows() {
+        let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert!(rect_covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, monitor));
+        assert!(rect_covers_monitor(RECT { left: -1, top: 0, right: 1921, bottom: 1080 }, monitor));
+        assert!(!rect_covers_monitor(RECT { left: 0, top: 0, right: 1920, bottom: 1040 }, monitor));
+        assert!(is_shell_desktop_class("Progman"));
+        assert!(is_shell_desktop_class("WorkerW"));
+        assert!(is_shell_desktop_class("Windows.UI.Core.CoreWindow"));
+        assert!(!is_shell_desktop_class("Chrome_WidgetWin_1"));
+        assert!(is_framed_desktop_window(WS_CAPTION | WS_THICKFRAME));
+        assert!(!is_framed_desktop_window(WS_POPUP));
+        assert_eq!(autostart_command_for(std::path::Path::new(r"C:\Apps\Paw Cursor.exe")), r#""C:\Apps\Paw Cursor.exe""#);
     }
 }

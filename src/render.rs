@@ -1,32 +1,8 @@
 //! Draws figures on the GPU, in windows or in an image.
 
-use crate::figure::{Figure, GROUPS, MAX_GROUPS, MAX_PRIMS, MAX_STROKES, Prim, Stroke};
-use bytemuck::Zeroable;
+use crate::figure::{Figure, Scene, pack_scene};
 use glam::{Vec2, vec2};
 use std::{collections::HashMap, fmt};
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Scene {
-    view: [f32; 4],
-    place: [f32; 4],
-    shadow: [f32; 4],
-    fur: [f32; 4],
-    line: [f32; 4],
-    ears: [f32; 4],
-    bounds: [f32; 4],
-    screen: [f32; 4],
-    tints: [[f32; 4]; GROUPS],
-    pads: [[f32; 4]; 4],
-    group_blend: [[f32; 4]; MAX_GROUPS],
-    group_crease: [[f32; 4]; MAX_GROUPS],
-    prims: [Prim; MAX_PRIMS],
-    strokes: [Stroke; MAX_STROKES],
-}
-
-fn figure_bounds(figure: &Figure) -> [f32; 4] {
-    figure.bounds()
-}
 
 #[derive(Debug)]
 pub struct Error(String);
@@ -216,39 +192,7 @@ impl Renderer {
         unit: f32,
         size: u32,
     ) -> wgpu::CommandEncoder {
-        let mut scene = Scene::zeroed();
-        let prim_count = figure.prims.len().min(MAX_PRIMS);
-        let stroke_count = figure.strokes.len().min(MAX_STROKES);
-        let shadow_on = f32::from(figure.shadow_radius > 0.0);
-        let inv_size = 1.0 / (size.max(1) as f32);
-        scene.view = [unit, prim_count as f32, figure.marks as f32, stroke_count as f32];
-        scene.place = [
-            origin.x,
-            origin.y,
-            figure.shadow_radii.x * shadow_on,
-            figure.shadow_radii.y * shadow_on,
-        ];
-        scene.shadow = [
-            figure.shadow_center.x,
-            figure.shadow_center.y,
-            figure.shadow_alpha * shadow_on,
-            figure.crouch_g,
-        ];
-        scene.fur = [figure.fur[0], figure.fur[1], figure.fur[2], figure.outline_w];
-        scene.line = [figure.line[0], figure.line[1], figure.line[2], figure.pads.len().min(4) as f32];
-        scene.ears = [figure.ear_tips[0].x, figure.ear_tips[0].y, figure.ear_tips[1].x, figure.ear_tips[1].y];
-        scene.bounds = figure_bounds(figure);
-        let flags = [figure.tinted, figure.extras];
-        let flags: u32 = flags.iter().enumerate().map(|(i, &on)| u32::from(on) << i).sum();
-        scene.screen = [inv_size, inv_size, figure.ball, flags as f32];
-        scene.tints = figure.tints.map(|[r, g, b]| [r, g, b, 1.0]);
-        for (to_pad, from_pad) in scene.pads.iter_mut().zip(&figure.pads) {
-            *to_pad = *from_pad;
-        }
-        scene.group_blend = figure.group_blend;
-        scene.group_crease = figure.group_crease;
-        scene.prims[..prim_count].copy_from_slice(&figure.prims[..prim_count]);
-        scene.strokes[..stroke_count].copy_from_slice(&figure.strokes[..stroke_count]);
+        let scene = pack_scene(figure, origin, unit, size as f32, size as f32);
         self.queue.write_buffer(&to.buffer, 0, bytemuck::bytes_of(&scene));
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -294,7 +238,8 @@ impl Renderer {
             Current::Timeout | Current::Occluded | Current::Validation => return Drawn::NotNow,
         };
         let view = frame.texture.create_view(&Default::default());
-        let encoder = self.encode(&view, canvas.config.format, &canvas.scene, figure, origin, unit, canvas.config.width);
+        let encoder =
+            self.encode(&view, canvas.config.format, &canvas.scene, figure, origin, unit, canvas.config.width);
         self.queue.submit([encoder.finish()]);
         before_present();
         self.queue.present(frame);
@@ -312,7 +257,7 @@ impl Renderer {
     /// longer of its sides `fill` pixels.
     pub fn fitted(&mut self, figure: &Figure, fill: f32, size: u32) -> Result<Vec<u8>, Error> {
         // Large enough to measure it to a fraction of a pixel, with the origin
-        // low because a sprite stands on it.
+        // low because the pet stands on it.
         const SIDE: u32 = 512;
         const UNIT: f32 = 3.0;
         let from = vec2(0.5, 0.7) * SIDE as f32;

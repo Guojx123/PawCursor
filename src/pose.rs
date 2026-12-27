@@ -420,10 +420,6 @@ pub fn fallen_toward(side: f32, phase: impl Fn(f32) -> f32) -> Pose {
     }
 }
 
-pub fn fallen(phase: impl Fn(f32) -> f32) -> Pose {
-    fallen_toward(1.0, phase)
-}
-
 /// Cubic-Hermite foot cycle matching official walk & gallop dynamics:
 /// linear stance pull back on ground, asymmetric snappy lift & paw curl during swing,
 /// and subtle inward catwalk placement toward the centerline.

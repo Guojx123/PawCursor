@@ -1,6 +1,6 @@
 [package]
 name = "cat-cursor"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 description = "PawCursor — a living pet companion that replaces the mouse arrow on macOS, Windows, and Linux"
 license = "AGPL-3.0-only"
@@ -8,7 +8,24 @@ publish = false
 
 [features]
 default = ["desktop"]
-desktop = ["dep:global-hotkey", "dep:pollster", "dep:tray-icon", "dep:wgpu", "dep:winit", "dep:x11rb"]
+desktop = [
+    "dep:block2",
+    "dep:global-hotkey",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-core-foundation",
+    "dep:objc2-core-graphics",
+    "dep:objc2-foundation",
+    "dep:png",
+    "dep:pollster",
+    "dep:serde_json",
+    "dep:tray-icon",
+    "dep:wgpu",
+    "dep:windows",
+    "dep:windows-sys",
+    "dep:winit",
+    "dep:x11rb",
+]
 
 [[bin]]
 name = "cat-cursor"
@@ -24,18 +41,19 @@ required-features = ["desktop"]
 bytemuck = { version = "1.25", features = ["derive", "min_const_generics"] }
 glam = { version = "0.34", features = ["bytemuck"] }
 global-hotkey = { version = "0.11", optional = true }
-png = "0.18"
+png = { optional = true, version = "0.18" }
 pollster = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"], optional = true }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["metal", "wgsl"], optional = true }
-block2 = "0.6"
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = [
+block2 = { optional = true, version = "0.6" }
+objc2 = { optional = true, version = "0.6" }
+objc2-app-kit = { optional = true, version = "0.3", features = [
     "block2",
     "NSCursor",
     "NSSound",
@@ -48,8 +66,8 @@ objc2-app-kit = { version = "0.3", features = [
     "NSWindow",
     "NSWorkspace",
 ] }
-objc2-core-foundation = "0.3"
-objc2-core-graphics = { version = "0.3", features = [
+objc2-core-foundation = { optional = true, version = "0.3" }
+objc2-core-graphics = { optional = true, version = "0.3", features = [
     "CGDirectDisplay",
     "CGError",
     "CGEvent",
@@ -59,28 +77,31 @@ objc2-core-graphics = { version = "0.3", features = [
     "CGWindow",
     "CGWindowLevel",
 ] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDate", "NSGeometry", "NSString"] }
+objc2-foundation = { optional = true, version = "0.3", features = ["NSArray", "NSData", "NSDate", "NSGeometry", "NSString"] }
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["dx12", "wgsl"], optional = true }
-windows = { version = "0.62", features = [
+windows = { optional = true, version = "0.62", features = [
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
 ] }
-windows-sys = { version = "0.101", features = [
+windows-sys = { optional = true, version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
+    "Win32_Security",
     "Win32_System_Console",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

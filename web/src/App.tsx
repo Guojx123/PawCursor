@@ -39,7 +39,7 @@ import {
   updateMarketplacePet,
   type UpdatePetPayload,
 } from './services/marketplace';
-import type { EngineSettings, EngineTelemetry, MarketplacePet, PetActionMeta } from './types/pet';
+import type { EngineSettings, MarketplacePet, PetActionMeta } from './types/pet';
 
 type ActiveTab = 'play' | 'market';
 
@@ -70,7 +70,7 @@ export function App() {
   const [inspectedPet, setInspectedPet] = useState<MarketplacePet | null>(null);
   const [inspectEditMode, setInspectEditMode] = useState(false);
   const [activeActions, setActiveActions] = useState<PetActionMeta[]>([]);
-  const [telemetry, setTelemetry] = useState<EngineTelemetry | null>(null);
+  const [isResting, setIsResting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<EngineSettings>({
@@ -346,13 +346,13 @@ export function App() {
         engine={engine}
         settings={settings}
         controllerRef={controllerRef}
-        onTelemetry={setTelemetry}
+        onRestingChange={setIsResting}
         onWebGLError={setEngineError}
       />
 
-      {/* Ultra-Clean Single-Row Top Bar */}
+      {/* Ultra-Clean Top Bar (single-row on desktop, clean 2-row on mobile so tabs never wrap or clip) */}
       <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-8">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-2 gap-y-2 px-4 py-2.5 sm:h-16 sm:flex-nowrap sm:gap-3 sm:px-8 sm:py-0">
           {/* Brand */}
           <button
             type="button"
@@ -360,21 +360,23 @@ export function App() {
             className="flex shrink-0 items-center gap-2"
           >
             <PetStickerPreview engine={engine} pet={activePet} mode={0} sizePx={64} className="h-7 w-7 shrink-0" />
-            <span className="text-lg font-extrabold tracking-tight text-[var(--text-primary)]">PawCursor</span>
+            <span className="whitespace-nowrap text-base font-extrabold tracking-tight text-[var(--text-primary)] sm:text-lg">
+              PawCursor
+            </span>
           </button>
 
-          {/* Center Segmented View Switcher: Play | Marketplace */}
+          {/* Center Segmented View Switcher: Play | Marketplace (drops to clean full-width row on mobile) */}
           <div
             role="tablist"
             aria-label="Views"
-            className="inline-flex rounded-full bg-[var(--bg-subtle)] p-1 type-sm"
+            className="order-3 grid w-full grid-cols-2 rounded-full bg-[var(--bg-subtle)] p-1 type-sm sm:order-none sm:inline-flex sm:w-auto sm:shrink-0"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'play'}
               onClick={() => setActiveTab('play')}
-              className={`rounded-full px-4 py-1 font-semibold transition-colors duration-150 ${
+              className={`whitespace-nowrap rounded-full px-4 py-1 text-center font-semibold transition-colors duration-150 ${
                 activeTab === 'play'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -387,7 +389,7 @@ export function App() {
               role="tab"
               aria-selected={activeTab === 'market'}
               onClick={() => setActiveTab('market')}
-              className={`rounded-full px-4 py-1 font-semibold transition-colors duration-150 ${
+              className={`whitespace-nowrap rounded-full px-4 py-1 text-center font-semibold transition-colors duration-150 ${
                 activeTab === 'market'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -398,12 +400,12 @@ export function App() {
           </div>
 
           {/* Right Compact Actions: Share | Download ▾ | Lang */}
-          <div className="flex shrink-0 items-center gap-2 type-sm">
+          <div className="flex shrink-0 items-center gap-1.5 type-sm sm:gap-2">
             <button
               type="button"
               onClick={() => setPublishOpen(true)}
               aria-label={t.nav.share}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent)] hover:text-[var(--accent)] sm:px-3.5"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent)] hover:text-[var(--accent)] sm:px-3.5"
             >
               <Plus className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t.nav.share}</span>
@@ -413,7 +415,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setDownloadMenuOpen((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 py-1.5 font-semibold text-white transition-colors duration-150 hover:bg-[var(--accent-hover)]"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-1.5 font-semibold text-white transition-colors duration-150 hover:bg-[var(--accent-hover)] sm:px-3.5"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">{t.nav.download}</span>
@@ -421,7 +423,7 @@ export function App() {
               </button>
 
               {downloadMenuOpen && (
-                <div className="absolute right-0 mt-2 w-68 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1 shadow-xl">
+                <div className="absolute right-0 mt-2 w-68 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] py-1 shadow-xl">
                   <div className="border-b border-[var(--border-hairline)] px-3 py-2">
                     <div
                       role="group"
@@ -543,7 +545,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+              className="shrink-0 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)]"
             >
               {lang === 'zh' ? 'EN' : '中文'}
             </button>
@@ -564,7 +566,7 @@ export function App() {
             activePet={activePet}
             activeActions={activeActions}
             settings={settings}
-            telemetry={telemetry}
+            isResting={isResting}
             controllerRef={controllerRef}
             onSelectPet={handleSelectPet}
             onUpdateSettings={handleUpdateSettings}

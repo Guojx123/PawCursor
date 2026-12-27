@@ -27,7 +27,7 @@ import {
 } from '../config/downloads';
 import { COPY, type Lang } from '../i18n/translations';
 import type { WasmPetEngine } from '../engine/wasmEngine';
-import type { EngineSettings, EngineTelemetry, MarketplacePet, PetActionMeta } from '../types/pet';
+import type { EngineSettings, MarketplacePet, PetActionMeta } from '../types/pet';
 import type { OverlayController } from './PetOverlayCanvas';
 import { PetStickerPreview } from './PetStickerPreview';
 
@@ -41,7 +41,7 @@ interface Props {
   activePet: MarketplacePet;
   activeActions: PetActionMeta[];
   settings: EngineSettings;
-  telemetry: EngineTelemetry | null;
+  isResting: boolean;
   controllerRef: React.MutableRefObject<OverlayController | null>;
   onSelectPet: (pet: MarketplacePet) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
@@ -72,7 +72,7 @@ export function PlaygroundSection({
   activePet,
   activeActions,
   settings,
-  telemetry,
+  isResting,
   controllerRef,
   onSelectPet,
   onUpdateSettings,
@@ -149,8 +149,6 @@ export function PlaygroundSection({
                 ? t.ctaLinuxX64
                 : t.ctaDefault;
 
-  const isResting = Boolean(telemetry?.isResting);
-
   // Build quick pet dock: always include active pet first if it's beyond the initial 8
   const dockPets = pets.slice(0, 8).some((p) => p.id === activePet.id)
     ? pets.slice(0, 8)
@@ -203,7 +201,7 @@ export function PlaygroundSection({
           e.preventDefault();
         }
       }}
-      className="studio-dot-grid relative flex min-h-[calc(100dvh-108px)] flex-col items-center justify-between px-5 pt-10 pb-8 select-none sm:px-8 sm:pt-14 sm:pb-10"
+      className="studio-dot-grid relative flex min-h-[calc(100dvh-148px)] flex-col items-center justify-between px-4 pt-8 pb-6 select-none sm:min-h-[calc(100dvh-108px)] sm:px-8 sm:pt-14 sm:pb-10"
     >
       {/* Top Centered Hero: razor-sharp, airy, one CTA */}
       <div className="mx-auto max-w-4xl text-center">
@@ -254,8 +252,8 @@ export function PlaygroundSection({
         </div>
       </div>
 
-      {/* Open Spacious Stage Center (the live WebGL2 pet plays right here!) */}
-      <div className="flex flex-1 items-center justify-center py-8">
+      {/* Open Spacious Stage Center (the live WebGL2 pet plays right here; touch-none enables smooth finger dragging on mobile) */}
+      <div className="flex w-full flex-1 touch-none items-center justify-center py-8">
         {engineError ? (
           <p className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-2.5 type-sm text-[var(--danger)]">
             {t.engineError}: {engineError}
@@ -327,89 +325,86 @@ export function PlaygroundSection({
               </div>
             </div>
 
-            {/* Row 2: Instant Action Triggers */}
+            {/* Row 2: Instant Action Triggers (wraps cleanly on narrow mobile viewports) */}
             <div className="mt-3 flex flex-wrap items-center gap-1.5 type-sm">
-              <div className="inline-flex divide-x divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)]">
-                <button
-                  type="button"
-                  onClick={() => handleVolume(0)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-                >
-                  <Volume2 className="h-3.5 w-3.5" />
-                  <span>{t.volUp}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleVolume(1)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-                >
-                  <Volume1 className="h-3.5 w-3.5" />
-                  <span>{t.volDown}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleVolume(2)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-                >
-                  <VolumeX className="h-3.5 w-3.5" />
-                  <span>{t.volMute}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleToggleLoading}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 transition-colors duration-150 ${
-                    loadingSim ? 'bg-[var(--text-primary)] text-white' : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                  }`}
-                >
-                  <Loader2 className={`h-3.5 w-3.5 ${loadingSim ? 'animate-spin' : ''}`} />
-                  <span>{t.loading}</span>
-                </button>
-              </div>
-
-              <div className="inline-flex divide-x divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)]">
-                <button
-                  type="button"
-                  onClick={() => controllerRef.current?.triggerShake(false)}
-                  className="px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-                >
-                  {t.gentleShake}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => controllerRef.current?.triggerShake(true)}
-                  className="px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-                >
-                  {t.hardShake}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => controllerRef.current?.triggerPosture(1)}
-                  className="px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-                >
-                  {t.sit}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => controllerRef.current?.triggerPosture(2)}
-                  className="px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-                >
-                  {t.lie}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => controllerRef.current?.triggerPosture(3)}
-                  className="px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-                >
-                  {t.sleep}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => controllerRef.current?.triggerPosture(4)}
-                  className="px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
-                >
-                  {t.stretch}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => handleVolume(0)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
+              >
+                <Volume2 className="h-3.5 w-3.5" />
+                <span>{t.volUp}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleVolume(1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
+              >
+                <Volume1 className="h-3.5 w-3.5" />
+                <span>{t.volDown}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleVolume(2)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
+              >
+                <VolumeX className="h-3.5 w-3.5" />
+                <span>{t.volMute}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleLoading}
+                className={`inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 transition-colors duration-150 ${
+                  loadingSim
+                    ? 'border-[var(--text-primary)] bg-[var(--text-primary)] text-white'
+                    : 'bg-[var(--bg-page)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                }`}
+              >
+                <Loader2 className={`h-3.5 w-3.5 ${loadingSim ? 'animate-spin' : ''}`} />
+                <span>{t.loading}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.triggerShake(false)}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
+              >
+                {t.gentleShake}
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.triggerShake(true)}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
+              >
+                {t.hardShake}
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.triggerPosture(1)}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
+              >
+                {t.sit}
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.triggerPosture(2)}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
+              >
+                {t.lie}
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.triggerPosture(3)}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
+              >
+                {t.sleep}
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.triggerPosture(4)}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-2.5 py-1 text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-subtle)]"
+              >
+                {t.stretch}
+              </button>
             </div>
 
             {/* Active pet custom actions if present */}
@@ -433,8 +428,8 @@ export function PlaygroundSection({
         )}
 
         {/* Main Compact Floating Dock Bar */}
-        <div className="flex max-w-full items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 shadow-[0_10px_32px_rgba(17,22,29,0.08)] backdrop-blur-md">
-          <div className="flex max-w-[46vw] items-center gap-1 overflow-x-auto sm:max-w-none">
+        <div className="flex max-w-full items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-2 py-1.5 shadow-[0_10px_32px_rgba(17,22,29,0.08)] backdrop-blur-md sm:gap-1.5 sm:px-2.5">
+          <div className="flex max-w-[44vw] items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:max-w-none">
             {dockPets.map((pet) => {
               const selected = pet.id === activePet.id;
               return (

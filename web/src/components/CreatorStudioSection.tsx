@@ -1,3 +1,4 @@
+import { sanitizeSlug } from '../../shared/pet';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -15,11 +16,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { SEED_PETS } from '../data/seedPets';
-import { SKILL_PROMPT } from '../data/skillPrompt';
 import {
   buildPetZip,
   encodeTomlShareLink,
-  sanitizeSlug,
   triggerBlobDownload,
   unpackDroppedFiles,
 } from '../engine/petPacker';
@@ -38,6 +37,7 @@ interface Props {
   onPublished: (pet: MarketplacePet, savedToCloud: boolean) => void;
 }
 
+const SKILL_URL = '/cat-cursor-pet-SKILL.md';
 const DEFAULT_TEMPLATE =
   SEED_PETS.find((p) => p.id === 'meadow-fox')?.tomlText || SEED_PETS[0]?.tomlText || '';
 
@@ -52,6 +52,21 @@ export function CreatorStudioSection({
 }: Props) {
   const t = COPY[lang].publish;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Fetch before the click so clipboard access stays inside the user gesture.
+  const [skill, setSkill] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open || skill !== null) return;
+    const controller = new AbortController();
+    fetch(SKILL_URL, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok || response.headers.get('content-type')?.includes('text/html')) return '';
+        return response.text();
+      })
+      .then((text) => { if (!controller.signal.aborted) setSkill(text); })
+      .catch(() => { if (!controller.signal.aborted) setSkill(''); });
+    return () => controller.abort();
+  }, [open, skill]);
 
   const [showCode, setShowCode] = useState(false);
   const [slug, setSlug] = useState('meadow-fox');
@@ -433,14 +448,15 @@ export function CreatorStudioSection({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3 type-sm text-[var(--text-secondary)]">
             <button
               type="button"
-              onClick={() => copyText('skill', SKILL_PROMPT)}
+              disabled={skill === null}
+              onClick={() => skill ? copyText('skill', skill) : setSkill(null)}
               className="inline-flex items-center gap-1.5 font-medium text-[var(--accent)] transition-colors duration-150 hover:text-[var(--accent-hover)]"
             >
               {copiedKey === 'skill' ? <Check className="h-4 w-4 text-[var(--success)]" /> : <Sparkles className="h-4 w-4" />}
-              <span>{copiedKey === 'skill' ? COPY[lang].modal.copied : t.copyAiPrompt}</span>
+              <span>{skill === '' ? t.retrySkill : copiedKey === 'skill' ? COPY[lang].modal.copied : t.copyAiPrompt}</span>
             </button>
             <a
-              href="/cat-cursor-pet-SKILL.md"
+              href={SKILL_URL}
               download="SKILL.md"
               className="inline-flex items-center gap-1 transition-colors duration-150 hover:text-[var(--text-primary)]"
             >

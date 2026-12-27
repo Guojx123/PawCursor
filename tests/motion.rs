@@ -74,28 +74,65 @@ fn repeating_volume_extends_the_call_while_tapping() {
 }
 
 #[test]
-fn optional_yarn_drops_bounces_and_leaves_the_overlay() {
-    let mut cat = Cat::new(Vec2::ZERO);
+fn independent_yarn_persists_bounces_and_interacts_without_gluing_to_paws() {
+    let mut cat = Cat::new(Vec2::new(200.0, 200.0));
+    cat.set_bounds(Vec2::new(0.0, 0.0), Vec2::new(500.0, 400.0));
     cat.yarn_enabled = true;
-    let mut input = Input::at(Vec2::ZERO);
-    input.buttons[0] = true;
-    cat.update(1.0 / 60.0, input);
-    for _ in 0..24 {
-        input.pointer.x += 1.5;
-        cat.update(1.0 / 60.0, input);
-    }
-    assert!(cat.yarn.unwrap().height > 10.0);
-    input.buttons[0] = false;
+
+    // 1. Enabling spawns an independent ball that drops, bounces, and persists at rest.
     let mut landed = false;
     let mut bounced = false;
-    for _ in 0..60 {
-        cat.update(1.0 / 60.0, input);
-        if let Some(yarn) = cat.yarn {
-            landed |= yarn.height == 0.0;
-            bounced |= landed && yarn.height > 0.5;
-        }
+    for _ in 0..90 {
+        cat.update(1.0 / 60.0, Input::at(Vec2::new(200.0, 200.0)));
+        let yarn = cat.yarn.expect("independent ball should persist while enabled");
+        landed |= yarn.height == 0.0;
+        bounced |= landed && yarn.height > 0.5;
     }
-    assert!(bounced && cat.yarn.is_none());
+    assert!(landed && bounced, "ball should drop and bounce onto the desk");
+    let settled_pos = cat.yarn.unwrap().pos;
+
+    // 2. Fast dragging far away from the ball must NOT yank or glue the ball to the cat's paws.
+    let mut far_drag = Input { pointer: Vec2::new(360.0, 200.0), buttons: [true, false, false], ..Default::default() };
+    cat.update(1.0 / 60.0, far_drag);
+    for _ in 0..24 {
+        far_drag.pointer.x += 6.0;
+        cat.update(1.0 / 60.0, far_drag);
+    }
+    let after_far_drag = cat.yarn.unwrap();
+    assert!(!after_far_drag.held);
+    assert!(
+        (after_far_drag.pos - settled_pos).length() < 40.0,
+        "dragging far from ball should not teleport it to the paws (was {settled_pos:?}, now {:?})",
+        after_far_drag.pos
+    );
+
+    // 3. Release far drag, move onto the ball, grab and throw it — the cat chases & bats it!
+    far_drag.buttons[0] = false;
+    cat.update(1.0 / 60.0, far_drag);
+    let ball_pos = cat.yarn.unwrap().pos;
+    cat.update(1.0 / 60.0, Input::at(ball_pos));
+    let mut grab = Input { pointer: ball_pos, buttons: [true, false, false], ..Default::default() };
+    cat.update(1.0 / 60.0, grab);
+    assert!(cat.yarn.unwrap().held, "pressing on the ball should grab it");
+    for _ in 0..10 {
+        grab.pointer.x += 8.0;
+        cat.update(1.0 / 60.0, grab);
+    }
+    grab.buttons[0] = false;
+    cat.update(1.0 / 60.0, grab);
+    let thrown = cat.yarn.unwrap();
+    assert!(!thrown.held && thrown.velocity.length() > 100.0, "releasing should fling the ball");
+
+    let mut chased = false;
+    let mut batted = false;
+    for _ in 0..180 {
+        cat.update(1.0 / 60.0, grab);
+        let y = cat.yarn.expect("ball should remain on screen after throw");
+        chased |= y.chasing;
+        batted |= cat.impact > 0.5;
+        assert!(y.pos.x >= 0.0 && y.pos.x <= 500.0 && y.pos.y >= 0.0 && y.pos.y <= 400.0);
+    }
+    assert!(chased && batted, "pet should chase and bat the thrown ball");
 }
 
 #[test]

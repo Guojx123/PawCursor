@@ -6,8 +6,8 @@ use super::Signals;
 use cat_cursor::volume::{Output, Volume};
 use glam::{DVec2, dvec2};
 use std::{
-    env,
-    io::{BufRead, BufReader, Write},
+    env, fs,
+    io::{self, BufRead, BufReader, Write},
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
@@ -59,6 +59,82 @@ pub fn open_folder(folder: PathBuf) {
             .stderr(Stdio::null())
             .status();
     });
+}
+
+pub fn open_url(url: &str) {
+    let url = url.to_string();
+    thread::spawn(move || {
+        let _ = Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
+fn autostart_desktop_path() -> Option<PathBuf> {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?;
+    Some(base.join("autostart").join("pawcursor.desktop"))
+}
+
+fn autostart_exec_path() -> io::Result<PathBuf> {
+    if let Some(appimage) = env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(appimage));
+    }
+    env::current_exe()
+}
+
+fn render_desktop_entry(exe: &str) -> String {
+    let escaped = exe.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`");
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name=PawCursor\n\
+         Comment=A living pet companion for your cursor\n\
+         Exec=\"{escaped}\"\n\
+         Icon=pawcursor\n\
+         Terminal=false\n\
+         Categories=Utility;\n\
+         X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+pub fn autostart_enabled() -> bool {
+    autostart_desktop_path().is_some_and(|path| path.is_file())
+}
+
+pub fn set_autostart(enabled: bool) -> io::Result<()> {
+    let path = autostart_desktop_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_CONFIG_HOME/HOME not set"))?;
+    if !enabled {
+        return match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        };
+    }
+    let exe = autostart_exec_path()?;
+    let exe_str = exe.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 executable path"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, render_desktop_entry(exe_str))
+}
+
+/// Refreshes the XDG autostart entry when the binary or AppImage path changes.
+pub fn sync_autostart() {
+    let Some(path) = autostart_desktop_path().filter(|p| p.is_file()) else { return };
+    let Ok(exe) = autostart_exec_path() else { return };
+    let Some(exe_str) = exe.to_str() else { return };
+    let desired = render_desktop_entry(exe_str);
+    if fs::read_to_string(&path).ok().as_deref() != Some(desired.as_str()) {
+        let _ = fs::write(path, desired);
+    }
 }
 
 /// Copies `text` to the clipboard using `xclip`, `xsel`, or `wl-copy`.
@@ -114,9 +190,15 @@ pub fn attributes(attributes: WindowAttributes) -> WindowAttributes {
 struct X11State {
     conn: RustConnection,
     root: xproto::Window,
+    screen_width: i32,
+    screen_height: i32,
     has_xfixes: bool,
     wm_window_type: u32,
     menu_types: [u32; 3],
+    desktop_types: [u32; 2],
+    net_active_window: u32,
+    net_wm_state: u32,
+    net_wm_state_fullscreen: u32,
 }
 
 fn intern_atom(conn: &RustConnection, name: &[u8]) -> u32 {
@@ -128,7 +210,10 @@ fn x11() -> Option<&'static X11State> {
     STATE
         .get_or_init(|| {
             let (conn, screen_num) = RustConnection::connect(None).ok()?;
-            let root = conn.setup().roots.get(screen_num)?.root;
+            let screen = conn.setup().roots.get(screen_num)?;
+            let root = screen.root;
+            let screen_width = i32::from(screen.width_in_pixels);
+            let screen_height = i32::from(screen.height_in_pixels);
             let has_xfixes = xfixes::query_version(&conn, 4, 0)
                 .ok()
                 .and_then(|cookie| cookie.reply().ok())
@@ -139,7 +224,26 @@ fn x11() -> Option<&'static X11State> {
                 intern_atom(&conn, b"_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"),
                 intern_atom(&conn, b"_NET_WM_WINDOW_TYPE_MENU"),
             ];
-            Some(X11State { conn, root, has_xfixes, wm_window_type, menu_types })
+            let desktop_types = [
+                intern_atom(&conn, b"_NET_WM_WINDOW_TYPE_DESKTOP"),
+                intern_atom(&conn, b"_NET_WM_WINDOW_TYPE_DOCK"),
+            ];
+            let net_active_window = intern_atom(&conn, b"_NET_ACTIVE_WINDOW");
+            let net_wm_state = intern_atom(&conn, b"_NET_WM_STATE");
+            let net_wm_state_fullscreen = intern_atom(&conn, b"_NET_WM_STATE_FULLSCREEN");
+            Some(X11State {
+                conn,
+                root,
+                screen_width,
+                screen_height,
+                has_xfixes,
+                wm_window_type,
+                menu_types,
+                desktop_types,
+                net_active_window,
+                net_wm_state,
+                net_wm_state_fullscreen,
+            })
         })
         .as_ref()
 }
@@ -230,6 +334,68 @@ pub fn over_menu(_at: DVec2) -> bool {
         && inner.child != 0
     {
         return window_is_menu(state, inner.child);
+    }
+    false
+}
+
+fn window_has_atom(state: &X11State, win: xproto::Window, property: u32, needle: u32) -> bool {
+    if win == 0 || property == 0 || needle == 0 {
+        return false;
+    }
+    let Some(reply) = state
+        .conn
+        .get_property(false, win, property, u32::from(AtomEnum::ATOM), 0, 32)
+        .ok()
+        .and_then(|c| c.reply().ok())
+    else {
+        return false;
+    };
+    reply.value32().is_some_and(|mut atoms| atoms.any(|atom| atom == needle))
+}
+
+fn window_is_desktop_or_dock(state: &X11State, win: xproto::Window) -> bool {
+    state.desktop_types.iter().any(|&atom| window_has_atom(state, win, state.wm_window_type, atom))
+}
+
+fn window_covers_screen(state: &X11State, win: xproto::Window) -> bool {
+    let Some(geom) = state.conn.get_geometry(win).ok().and_then(|c| c.reply().ok()) else {
+        return false;
+    };
+    let Some(pos) = state.conn.translate_coordinates(win, state.root, 0, 0).ok().and_then(|c| c.reply().ok()) else {
+        return false;
+    };
+    let (x, y) = (i32::from(pos.dst_x), i32::from(pos.dst_y));
+    let (w, h) = (i32::from(geom.width), i32::from(geom.height));
+    x <= 2 && y <= 2 && x + w >= state.screen_width - 2 && y + h >= state.screen_height - 2
+}
+
+/// Whether the active X11 window (or window under pointer) is fullscreen.
+pub fn is_fullscreen(_at: DVec2) -> bool {
+    let Some(state) = x11() else { return false };
+    if state.net_active_window != 0
+        && let Some(reply) = state
+            .conn
+            .get_property(false, state.root, state.net_active_window, u32::from(AtomEnum::WINDOW), 0, 1)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        && let Some(active) = reply.value32().and_then(|mut v| v.next())
+        && active != 0
+        && active != state.root
+        && !window_is_desktop_or_dock(state, active)
+    {
+        if window_has_atom(state, active, state.net_wm_state, state.net_wm_state_fullscreen) {
+            return true;
+        }
+        if window_covers_screen(state, active) {
+            return true;
+        }
+    }
+    if let Some(reply) = state.conn.query_pointer(state.root).ok().and_then(|c| c.reply().ok())
+        && reply.child != 0
+        && !window_is_desktop_or_dock(state, reply.child)
+        && window_has_atom(state, reply.child, state.net_wm_state, state.net_wm_state_fullscreen)
+    {
+        return true;
     }
     false
 }
@@ -581,5 +747,13 @@ mod tests {
         assert!(is_menu_window_type(&[103], menu_types));
         assert!(!is_menu_window_type(&[], menu_types));
         assert!(!is_menu_window_type(&[0, 50, 99], menu_types));
+    }
+
+    #[test]
+    fn renders_escaped_xdg_autostart_entry() {
+        let entry = render_desktop_entry("/home/user/Apps/Paw\"Cursor$1.AppImage");
+        assert!(entry.contains("[Desktop Entry]"));
+        assert!(entry.contains("Exec=\"/home/user/Apps/Paw\\\"Cursor\\$1.AppImage\""));
+        assert!(entry.contains("X-GNOME-Autostart-enabled=true"));
     }
 }

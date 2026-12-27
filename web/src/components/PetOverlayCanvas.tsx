@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { SoundEngine } from '../engine/soundEngine';
 import type { WasmPetEngine } from '../engine/wasmEngine';
 import { WebGLFigureRenderer } from '../engine/webglRenderer';
-import type { EngineSettings, EngineTelemetry } from '../types/pet';
+import type { EngineSettings } from '../types/pet';
 
 export interface OverlayController {
   goToNest: () => void;
@@ -12,9 +12,6 @@ export interface OverlayController {
   triggerShake: (hard: boolean) => void;
   triggerPosture: (posture: 0 | 1 | 2 | 3 | 4) => void;
   performAction: (index: number) => void;
-  demoScroll: () => void;
-  demoClick: (button: 0 | 1 | 2) => void;
-  demoMoveSweep: () => void;
   demoDragYarn: () => void;
   unlockAudio: () => void;
 }
@@ -23,11 +20,11 @@ interface Props {
   engine: WasmPetEngine | null;
   settings: EngineSettings;
   controllerRef: React.MutableRefObject<OverlayController | null>;
-  onTelemetry?: (t: EngineTelemetry) => void;
+  onRestingChange?: (resting: boolean) => void;
   onWebGLError?: (msg: string) => void;
 }
 
-export function PetOverlayCanvas({ engine, settings, controllerRef, onTelemetry, onWebGLError }: Props) {
+export function PetOverlayCanvas({ engine, settings, controllerRef, onRestingChange, onWebGLError }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -93,12 +90,8 @@ export function PetOverlayCanvas({ engine, settings, controllerRef, onTelemetry,
       scrollAccum: 0,
       lastTime: performance.now(),
       startedAt: performance.now(),
-      lastTelemetryAt: 0,
-      scriptedUntil: 0,
-      scriptedMode: null as null | 'scroll' | 'sweep' | 'yarn',
-      scriptedStart: 0,
-      scriptedClickMask: 0,
-      scriptedClickUntil: 0,
+      lastSampleAt: 0,
+      lastResting: undefined as boolean | undefined,
     };
 
     engine.resetPos(state.ptrX - 50, state.ptrY);
@@ -123,25 +116,10 @@ export function PetOverlayCanvas({ engine, settings, controllerRef, onTelemetry,
         if (settingsRef.current.soundEnabled) sound.preload();
         engine.performAction(i);
       },
-      demoScroll: () => {
-        state.scriptedMode = 'scroll';
-        state.scriptedStart = performance.now();
-        state.scriptedUntil = state.scriptedStart + 1350;
-      },
-      demoClick: (button) => {
-        if (settingsRef.current.soundEnabled) sound.preload();
-        state.scriptedClickMask = 1 << button;
-        state.scriptedClickUntil = performance.now() + 140;
-      },
-      demoMoveSweep: () => {
-        state.scriptedMode = 'sweep';
-        state.scriptedStart = performance.now();
-        state.scriptedUntil = state.scriptedStart + 1600;
-      },
       demoDragYarn: () => {
-        state.scriptedMode = 'yarn';
-        state.scriptedStart = performance.now();
-        state.scriptedUntil = state.scriptedStart + 1400;
+        if (settingsRef.current.soundEnabled) sound.preload();
+        const dirX = Math.random() < 0.5 ? 1 : -1;
+        engine.tossYarn(state.ptrX, state.ptrY, dirX * 360, -140);
       },
       unlockAudio: () => sound.preload(),
     };
@@ -156,10 +134,6 @@ export function PetOverlayCanvas({ engine, settings, controllerRef, onTelemetry,
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (performance.now() < state.scriptedUntil && state.scriptedMode !== 'scroll') {
-        state.scriptedUntil = 0;
-        state.scriptedMode = null;
-      }
       state.ptrX = e.clientX;
       state.ptrY = e.clientY;
       syncButtons(e);
@@ -222,46 +196,14 @@ export function PetOverlayCanvas({ engine, settings, controllerRef, onTelemetry,
         return;
       }
 
-      let scroll = state.scrollAccum;
+      const scroll = state.scrollAccum;
       state.scrollAccum = 0;
-      let btnMask = state.buttons;
-      let ptrX = state.ptrX;
-      let ptrY = state.ptrY;
-
-      if (now < state.scriptedClickUntil) {
-        btnMask |= state.scriptedClickMask;
-      }
-
-      if (now < state.scriptedUntil && state.scriptedMode) {
-        const u = (now - state.scriptedStart) / Math.max(1, state.scriptedUntil - state.scriptedStart);
-        if (state.scriptedMode === 'scroll') {
-          scroll = 28;
-        } else if (state.scriptedMode === 'sweep') {
-          const cx = viewW * 0.5;
-          const cy = Math.min(viewH * 0.52, 460);
-          ptrX = cx + Math.sin(u * Math.PI * 2) * Math.min(260, viewW * 0.28);
-          ptrY = cy + Math.sin(u * Math.PI * 4) * 55;
-          state.ptrX = ptrX;
-          state.ptrY = ptrY;
-        } else if (state.scriptedMode === 'yarn') {
-          const cx = viewW * 0.5;
-          const cy = Math.min(viewH * 0.54, 460);
-          ptrX = cx + (u - 0.5) * Math.min(340, viewW * 0.32);
-          ptrY = cy + Math.sin(u * Math.PI) * 32;
-          state.ptrX = ptrX;
-          state.ptrY = ptrY;
-          if (u < 0.78) btnMask |= 1;
-        }
-      } else {
-        state.scriptedMode = null;
-      }
-
       const out = engine.tick(
         dt,
         (now - state.startedAt) / 1000,
-        ptrX,
-        ptrY,
-        btnMask,
+        state.ptrX,
+        state.ptrY,
+        state.buttons,
         scroll,
         s.sizePercent,
         viewW,
@@ -281,14 +223,23 @@ export function PetOverlayCanvas({ engine, settings, controllerRef, onTelemetry,
       if (out.drawNest) {
         renderer.drawScene(engine.getNestSceneView());
       }
+      if (out.drawToy === 2) {
+        renderer.drawScene(engine.getToySceneView());
+      }
       renderer.drawScene(engine.getPetSceneView());
+      if (out.drawToy === 1) {
+        renderer.drawScene(engine.getToySceneView());
+      }
       if (out.drawDot) {
         renderer.drawScene(engine.getDotSceneView());
       }
 
-      if (onTelemetry && now - state.lastTelemetryAt > 120) {
-        state.lastTelemetryAt = now;
-        onTelemetry(out.telemetry);
+      if (onRestingChange && now - state.lastSampleAt > 120) {
+        state.lastSampleAt = now;
+        if (state.lastResting !== out.telemetry.isResting) {
+          state.lastResting = out.telemetry.isResting;
+          onRestingChange(state.lastResting);
+        }
       }
     };
 
@@ -307,7 +258,7 @@ export function PetOverlayCanvas({ engine, settings, controllerRef, onTelemetry,
       sound.stop();
       renderer.destroy();
     };
-  }, [engine, controllerRef, onTelemetry, onWebGLError]);
+  }, [engine, controllerRef, onRestingChange, onWebGLError]);
 
   return (
     <canvas

@@ -1,8 +1,9 @@
 import { deflateSync, inflateSync, strToU8, unzipSync, zipSync } from 'fflate';
+import { sanitizeSlug } from '../../shared/pet';
 import type { MarketplacePet } from '../types/pet';
 
 /** Converts a base64 or data URL into raw bytes. */
-export function dataUrlToBytes(dataUrl: string): Uint8Array {
+function dataUrlToBytes(dataUrl: string): Uint8Array {
   const idx = dataUrl.indexOf(',');
   const b64 = idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
   const binary = atob(b64);
@@ -13,7 +14,7 @@ export function dataUrlToBytes(dataUrl: string): Uint8Array {
   return out;
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
+function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -63,7 +64,7 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export interface UnpackedUpload {
+interface UnpackedUpload {
   idHint: string;
   tomlText: string;
 }
@@ -108,19 +109,6 @@ function folderFromZipPath(entryPath: string, zipName: string): string {
   const parts = entryPath.split('/').filter(Boolean);
   if (parts.length >= 2) return sanitizeSlug(parts[parts.length - 2]);
   return sanitizeSlug(zipName.replace(/\.zip$/i, ''));
-}
-
-export function sanitizeSlug(raw: string): string {
-  const cleaned = raw
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9-_]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36);
-  if (!cleaned || cleaned === 'black' || cleaned === 'orange') {
-    return cleaned ? `${cleaned}-custom` : 'custom-pet';
-  }
-  return cleaned;
 }
 
 /** Encodes a pet.toml into a URL-safe deflate-compressed token so users can share rig pets via a link. */

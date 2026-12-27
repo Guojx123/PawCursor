@@ -1,23 +1,24 @@
 //! Ties the cat to its windows, the mouse and the clock.
 
 use crate::{
+    intro::{Intro, IntroCue},
     pets,
     platform::{self, Signals},
     settings::{self, LARGEST, SMALLEST, Settings, size_from},
     skill,
     tray::{Command, Tray},
+    update::{self, UpdateEvent, Updater},
 };
 use cat_cursor::{
     cat::{Activity, Cat, Input},
     figure::{ANCHOR, Figure, HALF_SIZE},
-    pet::Pet,
+    pet::{Cue, Pet},
     render::{Canvas, Drawn, Renderer, unmultiply},
     signals::{Shake, ShakeDetector},
 };
 use glam::{DVec2, Vec2, dvec2};
 use std::{
     error::Error,
-    f32::consts::PI,
     fs, iter,
     sync::Arc,
     time::{Duration, Instant},
@@ -34,11 +35,15 @@ use winit::{
 const UNIT: f64 = 0.9;
 const DOT_HALF_SIZE: f32 = 7.0;
 const NEST_HALF_SIZE: f32 = 72.0;
+const TOY_HALF_SIZE: f32 = 48.0;
+const TOY_ANCHOR: Vec2 = Vec2::new(48.0, 82.0);
 const CURSOR_CHECK: Duration = Duration::from_millis(120);
 /// Scale factor applied smoothly when the pointer hovers a popup/context menu.
 const MENU_SCALE: f64 = 0.58;
 /// How often to check whether the pointer is over a popup menu.
-const MENU_CHECK: Duration = Duration::from_millis(50);
+const MENU_CHECK: Duration = Duration::from_millis(16);
+/// How often to check whether a fullscreen movie or game is active.
+const FULLSCREEN_CHECK: Duration = Duration::from_millis(350);
 /// Other topmost windows, such as tooltips, come up over the cat.
 const ON_TOP_CHECK: Duration = Duration::from_millis(250);
 
@@ -91,6 +96,8 @@ impl Options {
             yarn: saved.yarn,
             sound: saved.sound,
             swipe_to_nest: saved.swipe_to_nest,
+            hide_on_fullscreen: saved.hide_on_fullscreen,
+            startup_animation: saved.startup_animation,
         }
     }
 }
@@ -201,8 +208,8 @@ fn desktop(at: DVec2) -> Position {
     }
 }
 
-/// Finds a cozy bottom-right corner spot on the active display (above macOS Dock / Windows taskbar).
-fn nest_corner(window: &Window, pointer: DVec2, unit: f64, scale: f64) -> DVec2 {
+/// Returns the active display's `(origin, size)` in desktop coordinates.
+fn display_rect(window: &Window, pointer: DVec2) -> (DVec2, DVec2) {
     let rect_of = |m: &winit::monitor::MonitorHandle| -> (DVec2, DVec2) {
         if cfg!(target_os = "macos") {
             let sf = m.scale_factor();
@@ -223,17 +230,37 @@ fn nest_corner(window: &Window, pointer: DVec2, unit: f64, scale: f64) -> DVec2 
         })
         .or_else(|| window.current_monitor())
         .or_else(|| window.primary_monitor());
-    let (pos, size) = chosen.map_or((dvec2(0.0, 0.0), dvec2(1440.0, 900.0)), |m| rect_of(&m));
+    chosen.map_or((dvec2(0.0, 0.0), dvec2(1440.0, 900.0)), |m| rect_of(&m))
+}
+
+/// Finds a cozy bottom-right corner spot on the active display (above macOS Dock / Windows taskbar).
+fn nest_corner(window: &Window, pointer: DVec2, unit: f64, scale: f64) -> DVec2 {
+    let (pos, size) = display_rect(window, pointer);
     let right = pos.x + size.x;
     let bottom = pos.y + size.y;
     dvec2(right - 68.0 * unit, bottom - 38.0 * unit - 56.0 * scale)
 }
 
+/// Playable bounds (in cat-unit screen coordinates) for the standalone interactive toy.
+fn toy_bounds(window: &Window, pointer: DVec2, unit: f64, scale: f64) -> (Vec2, Vec2) {
+    let (pos, size) = display_rect(window, pointer);
+    let pad = 16.0 * scale;
+    let bottom_pad = 54.0 * scale;
+    let min = dvec2(pos.x + pad, pos.y + 30.0 * scale) / unit;
+    let max = dvec2(pos.x + size.x - pad, pos.y + size.y - bottom_pad) / unit;
+    (min.as_vec2(), max.as_vec2())
+}
+
 struct Scene {
     renderer: Renderer,
     cat_stage: Stage,
+    /// Transient giant overlay stage used only during the startup intro so `cat_stage`
+    /// stays at 1.0x and never suffers a window-resize texture stretch flash on handoff.
+    intro_stage: Option<Stage>,
     /// Cozy bottom-right corner cat bed window (strictly below `cat_stage`).
     nest_stage: Stage,
+    /// Standalone interactive toy ball window (moves freely across the desktop).
+    toy_stage: Stage,
     /// None where the point is the system's cursor.
     dot_stage: Option<Stage>,
     tray: Tray,
@@ -242,6 +269,8 @@ struct Scene {
     shakes: ShakeDetector,
     sounds: crate::sound::Sounds,
     cat: Cat,
+    /// Active startup peek-and-walk intro choreography, cleared once finished.
+    intro: Option<Intro>,
     /// Desktop units a point takes where the pointer is, and a cat unit.
     scale: f64,
     unit: f64,
@@ -250,6 +279,9 @@ struct Scene {
     nest_screen: DVec2,
     nest_open: f32,
     nest_drawn: Option<(f32, u32, DVec2)>,
+    /// Last rendered toy state `(pos, height, angle, opacity, side)` to skip idle redraws.
+    toy_drawn: Option<(DVec2, f32, f32, f32, u32)>,
+    toy_below_cat: bool,
     /// The side the dot was last drawn with.
     dot_drawn: Option<u32>,
     dot_wanted: bool,
@@ -271,7 +303,10 @@ pub struct App {
     /// The one on screen, which is another than the settings say if that is broken.
     pet: Pet,
     pets: pets::Watch,
+    updater: Updater,
     shown: bool,
+    fullscreen_paused: bool,
+    fullscreen_checked: Instant,
     started: Instant,
     ticked: Instant,
     scene: Option<Scene>,
@@ -282,6 +317,11 @@ pub struct App {
 impl App {
     pub fn new(options: Options) -> Result<Self, String> {
         let now = Instant::now();
+        let interactive = !options.demo && options.seconds.is_none();
+        if interactive {
+            update::cleanup_old_binary();
+            platform::sync_autostart();
+        }
         let saved = Settings::load();
         let settings = options.over(&saved);
         let pet = match pets::open(&settings.pet) {
@@ -295,7 +335,10 @@ impl App {
             saved,
             pet,
             pets: pets::Watch::new(pets::folder()),
+            updater: Updater::new(interactive),
             shown: true,
+            fullscreen_paused: false,
+            fullscreen_checked: now - FULLSCREEN_CHECK,
             started: now,
             ticked: now,
             scene: None,
@@ -337,6 +380,11 @@ impl App {
         let nest_canvas = renderer.canvas(nest_surface, 64)?;
         let nest_stage =
             Stage { window: nest_window, canvas: nest_canvas, half: NEST_HALF_SIZE, shown: false, last_corner: None };
+        let toy_window = Stage::window(target, "PawCursor Toy")?;
+        let toy_surface = renderer.surface(toy_window.clone().into())?;
+        let toy_canvas = renderer.canvas(toy_surface, 64)?;
+        let toy_stage =
+            Stage { window: toy_window, canvas: toy_canvas, half: TOY_HALF_SIZE, shown: false, last_corner: None };
         let dot_stage = if platform::POINT_IS_CURSOR {
             None
         } else {
@@ -359,11 +407,26 @@ impl App {
             .map_or(60.0, |r| f64::from(r) / 1000.0);
         let mut cat = Cat::new((pointer / unit).as_vec2());
         cat.set_manner(self.pet.manner.clone());
+        let intro = (self.settings.startup_animation && !self.options.demo && self.options.seconds.is_none()).then(|| {
+            let (disp_origin, disp_size) = display_rect(&cat_stage.window, pointer);
+            let pixels = platform::pixels(&cat_stage.window);
+            Intro::new(disp_origin, disp_size, scale, unit, pixels, NEST_HALF_SIZE)
+        });
+        let intro_stage = if intro.is_some() {
+            let intro_window = Stage::window(target, "PawCursor Intro")?;
+            let intro_surface = renderer.surface(intro_window.clone().into())?;
+            let intro_canvas = renderer.canvas(intro_surface, 64)?;
+            Some(Stage { window: intro_window, canvas: intro_canvas, half: HALF_SIZE, shown: false, last_corner: None })
+        } else {
+            None
+        };
         let now = Instant::now();
         Ok(Scene {
             renderer,
             cat_stage,
+            intro_stage,
             nest_stage,
+            toy_stage,
             dot_stage,
             tray,
             arrow: platform::Arrow::default(),
@@ -371,12 +434,15 @@ impl App {
             shakes: ShakeDetector::default(),
             sounds: Default::default(),
             cat,
+            intro,
             scale,
             unit,
             pointer,
             nest_screen,
             nest_open: 0.0,
             nest_drawn: None,
+            toy_drawn: None,
+            toy_below_cat: false,
             dot_drawn: None,
             dot_wanted: false,
             over_menu: false,
@@ -413,6 +479,7 @@ impl App {
         let _ = scene.tray.set_pet(&mut scene.renderer, &pet);
         self.pet = pet;
         scene.nest_drawn = None;
+        scene.toy_drawn = None;
         scene.drawn = self.started;
     }
 
@@ -447,6 +514,14 @@ impl App {
         let dt = (now - self.ticked).as_secs_f32();
         self.ticked = now;
         let mut nest_command = None;
+        if let Some(event) = self.updater.poll(now) {
+            match event {
+                UpdateEvent::Label { text, enabled, tooltip } => {
+                    self.scene.as_ref()?.tray.set_update_status(&text, enabled, &tooltip);
+                }
+                UpdateEvent::Restart => return None,
+            }
+        }
         while let Some(command) = self.scene.as_ref()?.tray.next() {
             match command {
                 Command::Show(shown) => self.shown = shown,
@@ -454,6 +529,27 @@ impl App {
                 Command::Yarn(on) => self.set(|s| s.yarn = on),
                 Command::Sound(on) => self.set(|s| s.sound = on),
                 Command::Swipe(on) => self.set(|s| s.swipe_to_nest = on),
+                Command::HideOnFullscreen(on) => {
+                    self.set(|s| s.hide_on_fullscreen = on);
+                    if !on {
+                        self.fullscreen_paused = false;
+                    }
+                }
+                Command::StartupAnimation(on) => self.set(|s| s.startup_animation = on),
+                Command::Autostart(on) => {
+                    let _ = platform::set_autostart(on);
+                    self.scene.as_ref()?.tray.set_autostart(platform::autostart_enabled());
+                }
+                Command::Update => {
+                    if let Some(event) = self.updater.on_click() {
+                        match event {
+                            UpdateEvent::Label { text, enabled, tooltip } => {
+                                self.scene.as_ref()?.tray.set_update_status(&text, enabled, &tooltip);
+                            }
+                            UpdateEvent::Restart => return None,
+                        }
+                    }
+                }
                 Command::Nest(rest) => nest_command = Some(rest),
                 Command::Size(size) => self.set(|s| s.size = size),
                 Command::Pet(pet) => {
@@ -478,18 +574,160 @@ impl App {
         self.look_at_pets(now);
         let size = self.unit();
         let scene = self.scene.as_mut()?;
-        if !self.shown {
+
+        if !self.shown || !self.settings.hide_on_fullscreen || self.options.demo {
+            self.fullscreen_paused = false;
+        } else if now - self.fullscreen_checked >= FULLSCREEN_CHECK {
+            self.fullscreen_checked = now;
+            let probe = pointer.unwrap_or(scene.pointer);
+            let was_paused = self.fullscreen_paused;
+            self.fullscreen_paused = platform::is_fullscreen(probe);
+            if was_paused && !self.fullscreen_paused {
+                scene.cursor_checked = now - CURSOR_CHECK;
+            }
+        }
+
+        if !self.shown || self.fullscreen_paused {
+            if scene.intro.take().is_some() {
+                scene.intro_stage = None;
+                scene.cat.finish_intro((scene.pointer / scene.unit).as_vec2());
+            }
             scene.sounds.stop();
             scene.arrow.show();
             scene.cat_stage.show(false);
             scene.nest_stage.show(false);
             scene.nest_drawn = None;
+            scene.toy_stage.show(false);
+            scene.toy_drawn = None;
             scene.over_menu = false;
             scene.menu_scale = 1.0;
             if let Some(stage) = &mut scene.dot_stage {
                 stage.show(false);
             }
-            return Some(now + Duration::from_millis(100));
+            return Some(now + Duration::from_millis(120));
+        }
+
+        if scene.intro.is_some() {
+            if let Some(pointer) = pointer {
+                scene.scale = platform::scale_at(pointer);
+                scene.pointer = pointer;
+            }
+            let signals = scene.senses.read();
+            let interrupted = nest_command.is_some()
+                || scene.intro.as_ref().is_some_and(Intro::can_interrupt) && signals.buttons.contains(&true);
+            if interrupted {
+                scene.intro = None;
+                scene.intro_stage = None;
+                if scene.nest_stage.shown {
+                    let empty = Figure::default();
+                    let _ = scene.nest_stage.draw(
+                        &scene.renderer,
+                        &empty,
+                        scene.nest_screen,
+                        Vec2::splat(NEST_HALF_SIZE),
+                        scene.unit,
+                    );
+                    scene.nest_stage.show(false);
+                }
+                scene.nest_drawn = None;
+                scene.cat.finish_intro((scene.pointer / scene.unit).as_vec2());
+                scene.cursor_checked = now - CURSOR_CHECK;
+                scene.drawn = now - Duration::from_secs(1);
+            } else if let Some(intro) = scene.intro.as_mut() {
+                let frame = intro.step(dt, scene.pointer);
+                if let Some(cue) = frame.cue {
+                    let sound_cue = match cue {
+                        IntroCue::Land => Cue::Pat,
+                        IntroCue::Meow => Cue::Meow,
+                    };
+                    scene.sounds.play_cue(sound_cue, self.settings.sound && !self.options.demo);
+                }
+                scene.cat.step_intro(dt, frame.pose);
+                scene.arrow.show();
+                if let Some(stage) = &mut scene.dot_stage {
+                    stage.show(false);
+                }
+
+                // Draw landing ripple + fading perspective paw prints strictly below the pet.
+                if let Some(trail) = &frame.trail {
+                    let anchor = Vec2::splat(NEST_HALF_SIZE);
+                    let pixels = platform::pixels(&scene.nest_stage.window);
+                    let exact = (frame.trail_center - anchor.as_dvec2() * frame.trail_unit) * pixels;
+                    scene.nest_stage.move_to(exact.floor() / pixels);
+                    let just_shown = !scene.nest_stage.shown;
+                    scene.nest_stage.show_at(true, true);
+                    if just_shown
+                        && let Some(stage) = &scene.intro_stage
+                        && stage.shown
+                    {
+                        platform::show_overlay(&stage.window, false);
+                    }
+                    let trail_fig = Figure::intro_trail(trail);
+                    let _ = scene.nest_stage.draw(
+                        &scene.renderer,
+                        &trail_fig,
+                        frame.trail_center,
+                        anchor,
+                        frame.trail_unit,
+                    );
+                } else if scene.nest_stage.shown {
+                    let empty = Figure::default();
+                    let _ = scene.nest_stage.draw(
+                        &scene.renderer,
+                        &empty,
+                        frame.trail_center,
+                        Vec2::splat(NEST_HALF_SIZE),
+                        frame.trail_unit,
+                    );
+                    scene.nest_stage.show(false);
+                }
+
+                if frame.done {
+                    if scene.nest_stage.shown {
+                        let empty = Figure::default();
+                        let _ = scene.nest_stage.draw(
+                            &scene.renderer,
+                            &empty,
+                            frame.trail_center,
+                            Vec2::splat(NEST_HALF_SIZE),
+                            frame.trail_unit,
+                        );
+                        scene.nest_stage.show(false);
+                    }
+                    scene.intro = None;
+                    scene.nest_drawn = None;
+                    scene.cat.finish_intro((scene.pointer / scene.unit).as_vec2());
+                    // Render & reveal the normal 1.0x `cat_stage` first, then drop the giant
+                    // `intro_stage` so the handoff is seamless with zero resize stretch flash.
+                    let at = scene.cat.screen().as_dvec2() * scene.unit;
+                    let pixels = platform::pixels(&scene.cat_stage.window);
+                    let corner = at - ANCHOR.as_dvec2() * scene.unit;
+                    scene.cat_stage.move_to((corner * pixels).floor() / pixels);
+                    scene.cat_stage.show(true);
+                    let figure = self.pet.figure(&scene.cat);
+                    let _ = scene.cat_stage.draw(&scene.renderer, &figure, at, ANCHOR, scene.unit);
+                    scene.intro_stage = None;
+                    scene.cursor_checked = now - CURSOR_CHECK;
+                    scene.drawn = now;
+                } else if let Some(intro_stage) = &mut scene.intro_stage {
+                    if !intro_stage.shown {
+                        let pixels = platform::pixels(&intro_stage.window);
+                        let corner = frame.screen_at - ANCHOR.as_dvec2() * frame.stage_unit;
+                        intro_stage.move_to((corner * pixels).floor() / pixels);
+                        intro_stage.show(true);
+                    }
+                    let figure = self.pet.figure(&scene.cat);
+                    let _ = intro_stage.draw_scaled(
+                        &scene.renderer,
+                        &figure,
+                        frame.screen_at,
+                        ANCHOR,
+                        frame.stage_unit,
+                        frame.draw_unit,
+                    );
+                }
+                return Some(now + Duration::from_secs_f64(1.0 / scene.refresh.min(60.0)));
+            }
         }
 
         let prev_pointer = scene.pointer;
@@ -528,7 +766,7 @@ impl App {
         };
 
         // Nest rest is explicit. Ordinary desktop clicks must never end it.
-        if let Some(rest) = nest_request(nest_command, shake, &scene.cat) {
+        if let Some(rest) = scene.cat.nest_request(nest_command, shake) {
             if rest {
                 scene.nest_screen = nest_corner(&scene.cat_stage.window, scene.pointer, scene.unit, scene.scale);
                 scene.cat.go_to_nest((scene.nest_screen / scene.unit).as_vec2());
@@ -551,15 +789,13 @@ impl App {
             shake: shake.filter(|&s| s != Shake::Nest),
         };
         scene.cat.yarn_enabled = self.settings.yarn;
+        let (bounds_min, bounds_max) = toy_bounds(&scene.cat_stage.window, scene.pointer, scene.unit, scene.scale);
+        scene.cat.set_bounds(bounds_min, bounds_max);
         scene.cat.update(dt, input);
         scene.sounds.update(&scene.cat, dt, input.volume.is_some(), self.settings.sound && !self.options.demo);
 
         // Animate the corner cat bed smoothly on appear/disappear; redraw 0 frames/s once settled!
-        let nest_goal = f32::from(scene.cat.is_resting_in_nest());
-        scene.nest_open = nest_goal + (scene.nest_open - nest_goal) * (-11.0 * dt).exp();
-        if (scene.nest_open - nest_goal).abs() < 0.005 {
-            scene.nest_open = nest_goal;
-        }
+        scene.nest_open = scene.cat.advance_nest_open(scene.nest_open, dt);
         let mut nest_pending = false;
         if scene.nest_open > 0.005 {
             // Make the window visible BEFORE acquiring the Metal swapchain texture:
@@ -579,8 +815,7 @@ impl App {
                 (open - scene.nest_open).abs() > 0.004 || side != nest_side || pos != scene.nest_screen
             });
             if needs_draw {
-                let pop = scene.nest_open * (1.0 + 0.10 * (scene.nest_open * PI).sin());
-                let bed = self.pet.nest_figure(pop);
+                let bed = self.pet.nest_figure(scene.nest_open);
                 if scene.nest_stage.draw(&scene.renderer, &bed, scene.nest_screen, anchor, scene.unit) == Drawn::Yes {
                     scene.nest_drawn = Some((scene.nest_open, nest_side, scene.nest_screen));
                 } else {
@@ -598,11 +833,58 @@ impl App {
             scene.nest_drawn = None;
         }
 
+        // Render the independent interactive toy ball in its own lightweight window.
+        let mut toy_pending = false;
+        if let Some(yarn) = scene.cat.yarn.filter(|y| y.opacity > 0.01) {
+            let toy_screen = yarn.pos.as_dvec2() * scene.unit;
+            let below_cat = yarn.pos.y < scene.cat.screen().y;
+            let pixels = platform::pixels(&scene.toy_stage.window);
+            let exact = (toy_screen - TOY_ANCHOR.as_dvec2() * scene.unit) * pixels;
+            scene.toy_stage.move_to(exact.floor() / pixels);
+            let just_shown = !scene.toy_stage.shown;
+            scene.toy_stage.show_at(true, below_cat);
+            if just_shown || scene.toy_below_cat != below_cat {
+                scene.toy_below_cat = below_cat;
+                if below_cat {
+                    platform::keep_below_cat(&scene.toy_stage.window);
+                    if scene.cat_stage.shown {
+                        platform::show_overlay(&scene.cat_stage.window, false);
+                    }
+                } else {
+                    platform::keep_on_top(&scene.toy_stage.window);
+                }
+            }
+            let toy_side = scene.toy_stage.side(scene.unit);
+            let needs_draw = scene.toy_drawn.is_none_or(|(pos, h, ang, op, side)| {
+                pos.distance(toy_screen) > 0.25
+                    || (h - yarn.height).abs() > 0.08
+                    || (ang - yarn.angle).abs() > 0.008
+                    || (op - yarn.opacity).abs() > 0.008
+                    || side != toy_side
+            });
+            if needs_draw {
+                let fig = self.pet.toy_figure(yarn);
+                if scene.toy_stage.draw(&scene.renderer, &fig, toy_screen, TOY_ANCHOR, scene.unit) == Drawn::Yes {
+                    scene.toy_drawn = Some((toy_screen, yarn.height, yarn.angle, yarn.opacity, toy_side));
+                } else {
+                    toy_pending = true;
+                }
+            }
+        } else {
+            if scene.toy_stage.shown {
+                let empty = Figure::default();
+                let last_pos = scene.toy_drawn.map_or(scene.pointer, |(p, ..)| p);
+                let _ = scene.toy_stage.draw(&scene.renderer, &empty, last_pos, TOY_ANCHOR, scene.unit);
+            }
+            scene.toy_stage.show(false);
+            scene.toy_drawn = None;
+        }
+
         let buttons_changed = signals.buttons != scene.last_buttons;
         scene.last_buttons = signals.buttons;
         if self.options.demo || scene.cat.is_resting_in_nest() {
             scene.over_menu = false;
-        } else if buttons_changed || now - scene.menu_checked >= MENU_CHECK {
+        } else if buttons_changed || pointer_moved || now - scene.menu_checked >= MENU_CHECK {
             scene.menu_checked = now;
             scene.over_menu = platform::over_menu(scene.pointer);
         }
@@ -657,7 +939,7 @@ impl App {
             // Poll pointer smoothly at 60 Hz while moving in rest mode so wake-up swipes feel instant,
             // while the sleeping cat itself still only redraws at 12 fps.
             1.0 / 60.0
-        } else if nest_pending || (scene.nest_open > 0.005 && scene.nest_open < 0.995) {
+        } else if nest_pending || toy_pending || (scene.nest_open > 0.005 && scene.nest_open < 0.995) {
             1.0 / cat_fps
         } else if scene.cat.activity() == Activity::Asleep {
             1.0 / 30.0
@@ -673,24 +955,26 @@ impl App {
             if scene.nest_stage.shown {
                 platform::keep_below_cat(&scene.nest_stage.window);
             }
+            if scene.toy_stage.shown && scene.toy_below_cat {
+                platform::keep_below_cat(&scene.toy_stage.window);
+            }
             for stage in iter::once(&scene.cat_stage).chain(&scene.dot_stage) {
                 if stage.shown {
                     platform::keep_on_top(&stage.window);
                 }
+            }
+            if scene.toy_stage.shown && !scene.toy_below_cat {
+                platform::keep_on_top(&scene.toy_stage.window);
             }
         }
         Some(now + Duration::from_secs_f64(wait))
     }
 }
 
-fn nest_request(command: Option<bool>, shake: Option<Shake>, cat: &Cat) -> Option<bool> {
-    command.or_else(|| (shake == Some(Shake::Nest)).then(|| !cat.is_resting_in_nest()))
-}
-
 fn step_menu_scale(current: f64, over_menu: bool, dt: f32) -> (f64, bool) {
     let goal = if over_menu { MENU_SCALE } else { 1.0 };
     let dt = f64::from(dt.clamp(0.0, 0.25));
-    let mut next = goal + (current - goal) * (-14.0 * dt).exp();
+    let mut next = goal + (current - goal) * (-18.0 * dt).exp();
     let animating = (next - goal).abs() >= 0.002;
     if !animating {
         next = goal;
@@ -755,7 +1039,14 @@ impl ApplicationHandler for App {
             // The size follows the pointer's display, not the window's.
             let (unit, scale) = (scene.unit, scene.scale);
             let dot = scene.dot_stage.as_mut().map(|stage| (stage, scale));
-            for (stage, u) in [(&mut scene.cat_stage, unit), (&mut scene.nest_stage, unit)].into_iter().chain(dot) {
+            for (stage, u) in [
+                (&mut scene.cat_stage, unit),
+                (&mut scene.nest_stage, unit),
+                (&mut scene.toy_stage, unit),
+            ]
+            .into_iter()
+            .chain(dot)
+            {
                 if stage.window.id() == id {
                     stage.last_corner = None;
                     let side = stage.side(u);
@@ -791,7 +1082,7 @@ mod tests {
     #[test]
     fn nest_ignores_clicks_until_another_swipe_or_menu_command() {
         let mut cat = Cat::new(Vec2::ZERO);
-        assert_eq!(nest_request(None, Some(Shake::Nest), &cat), Some(true));
+        assert_eq!(cat.nest_request(None, Some(Shake::Nest)), Some(true));
         cat.go_to_nest(Vec2::new(300.0, 180.0));
         for _ in 0..180 {
             cat.update(1.0 / 60.0, Input::default());
@@ -802,14 +1093,14 @@ mod tests {
                 let mut input = Input::at(Vec2::new(frame as f32 * 12.0, 100.0));
                 input.buttons[button] = matches!(frame, 1 | 3 | 5..=14);
                 input.scroll = if frame == 17 { 40.0 } else { 0.0 };
-                assert_eq!(nest_request(None, input.shake, &cat), None);
+                assert_eq!(cat.nest_request(None, input.shake), None);
                 cat.update(1.0 / 60.0, input);
                 assert!(cat.is_settled_in_nest());
             }
         }
-        assert_eq!(nest_request(None, Some(Shake::Hard), &cat), None);
-        assert_eq!(nest_request(None, Some(Shake::Nest), &cat), Some(false));
-        assert_eq!(nest_request(Some(false), None, &cat), Some(false));
+        assert_eq!(cat.nest_request(None, Some(Shake::Hard)), None);
+        assert_eq!(cat.nest_request(None, Some(Shake::Nest)), Some(false));
+        assert_eq!(cat.nest_request(Some(false), None), Some(false));
     }
 
     #[test]

@@ -1,0 +1,228 @@
+format = 2
+morphology = "quadruped"
+name = "邦德·骨骼版"
+description = "大白犬邦德。双击让他抬爪叫一声，右键歪头听，中键预见未来。"
+voice = "BORF!"
+
+[colors]
+fur = "#F4ECDF"
+line = "#413939"
+eye = "#282629"
+lid = "#262427"
+pupil = "#242224"
+paws = "#413D3E"
+mouth = "#914F50"
+
+[shape]
+head_width = 0.94
+head_height = 1.14
+head_depth = 1.04
+hips = 1.15
+belly = 1.18
+chest = 1.24
+leg_length = 1.16
+leg_width = 0.88
+
+[ears]
+shape = "floppy"
+length = 0.65
+width = 0.78
+
+[eyes]
+size = 0.44
+spread = 0.81
+up = 7
+
+[mouth]
+forward = 7.7
+up = -4
+size = 0.9
+
+[tail]
+length = 0.95
+radius = [5.8, 8.4, 3.0]
+
+[habits]
+sit_after = 6
+lie_after = 16
+sleep_after = 32
+
+[motion]
+stride_rate = 0.88
+inertia = 0.83
+bounce = 0.79
+follow_distance = 47
+
+[idle]
+tail_sway = 0.63
+sway = 0.72
+
+[nest]
+style = "cushion"
+outer = "#48645C"
+inner = "#829D87"
+accent = "#E3B663"
+badge = "bone"
+
+[feedback]
+prop = "bone"
+accent = "#EABA57"
+purr = false
+hearts = true
+
+[feedback.sounds]
+meow = "off"
+mew = "off"
+purr = "off"
+
+[poses.stand]
+tail_lift = -82
+tail_curl_up = -66
+head_pitch = -5
+head_z = 3
+chest_y = 2
+hips_y = 2
+head_y = 2
+
+[poses.sit]
+head_pitch = -6
+tail_lift = -12
+tail_curl_side = 39
+
+# Hanging muzzle, flews and dark nose.
+[[parts]]
+on = "head"
+from = [4.3, -3.7, 15.2]
+to = [5.9, -12.5, 16.2]
+radius = 6.2
+radius_to = 5.6
+color = "#F7F1E6"
+mirror = true
+
+[[parts]]
+on = "head"
+from = [-1.4, -0.7, 22]
+to = [1.4, -0.7, 22]
+radius = 2.95
+color = "#393436"
+
+[[parts]]
+on = "head"
+from = [0, -1.1, 22.6]
+to = [0, -3.2, 22.7]
+radius = 2.36
+radius_to = 1.19
+color = "#393436"
+
+[[parts]]
+on = "head"
+from = [0, -2.9, 22.6]
+to = [0, -9, 20.7]
+radius = 0.48
+color = "#393436"
+
+[[parts]]
+on = "head"
+from = [0, -8.7, 20.7]
+to = [3.9, -13.9, 21.8]
+radius = 0.47
+color = "#393436"
+mirror = true
+
+# Ruff and bow tie.
+[[parts]]
+on = "chest"
+from = [0, 7, 10]
+to = [0, -6, 10.4]
+radius = 15
+radius_to = 10.6
+
+[[parts]]
+on = "chest"
+from = [0, 3.4, 23.9]
+to = [7, 3.7, 23.5]
+radius = 1.34
+radius_to = 3.55
+color = "#302D30"
+mirror = true
+
+[[parts]]
+on = "chest"
+from = [0, 3.5, 24.8]
+radius = 2.12
+color = "#494549"
+
+[[parts]]
+on = "chest"
+from = [5, 4, 23]
+to = [15, 8, 14]
+radius = 0.98
+color = "#302D30"
+mirror = true
+
+# The lateral walk lands hind-left, fore-left, hind-right, fore-right.
+[[actions]]
+on = "walk"
+[actions.tracks]
+chest_y = [[0, 2], [0.5, 2], [1, 2]]
+hips_y = [[0, 2], [1, 2]]
+head_y = [[0, 1], [0.25, -0.8], [0.5, 1], [0.75, -0.8], [1, 1]]
+head_z = [[0, 4], [1, 4]]
+head_pitch = [[0, -6], [1, -6]]
+tail_lift = [[0, -76], [0.5, -78], [1, -76]]
+tail_curl_up = [[0, -75], [1, -75]]
+front_left_y = [[0, 3], [0.16, 2], [0.25, 0], [0.87, 0], [1, 3]]
+front_right_y = [[0, 0], [0.37, 0], [0.5, 3], [0.66, 2], [0.75, 0], [1, 0]]
+back_left_y = [[0, 0], [0.62, 0], [0.78, 4], [0.91, 2], [1, 0]]
+back_right_y = [[0, 0], [0.12, 0], [0.28, 4], [0.41, 2], [0.5, 0], [1, 0]]
+front_left_x = [[0, 3.6], [0.25, 1], [0.87, 1], [1, 3.6]]
+front_right_x = [[0, -1], [0.37, -1], [0.5, -3.6], [0.75, -1], [1, -1]]
+back_left_x = [[0, 2.2], [0.62, 2.2], [0.79, 5], [1, 2.2]]
+back_right_x = [[0, -2.2], [0.12, -2.2], [0.29, -5], [0.5, -2.2], [1, -2.2]]
+
+# Separate the lead and trailing paws during gathering and extension.
+[[actions]]
+on = "run"
+[actions.tracks]
+head_y = [[0, -3], [0.25, -1], [0.53, -7], [0.83, -4], [1, -3]]
+head_z = [[0, 6], [0.5, 4], [1, 6]]
+ear_back = [[0, 32], [0.32, 17], [0.65, 35], [1, 32]]
+tail_lift = [[0, -21], [0.35, -26], [0.74, -13], [1, -21]]
+tail_curl_up = [[0, -25], [0.62, -6], [1, -25]]
+tail_side = [[0, 14], [0.5, -12], [1, 14]]
+hips_y = [[0, 0], [0.25, 2], [0.55, 4], [0.77, 2], [1, 0]]
+chest_y = [[0, 3], [0.32, 3], [0.54, 0], [0.86, 1], [1, 3]]
+front_left_x = [[0, 5], [0.5, 1.3], [0.8, 1.3], [1, 5]]
+front_right_x = [[0, -4], [0.43, -1.3], [0.7, -1.3], [0.88, -5], [1, -4]]
+back_left_x = [[0, 2.5], [0.27, 2.5], [0.64, 6.5], [1, 2.5]]
+back_right_x = [[0, -2.5], [0.34, -2.5], [0.71, -6.5], [1, -2.5]]
+front_left_y = [[0, 2], [0.2, 4], [0.51, 0], [0.78, 0], [1, 2]]
+front_right_y = [[0, 4], [0.14, 3], [0.43, 0], [0.7, 0], [1, 4]]
+back_left_y = [[0, 0], [0.27, 0], [0.58, 4], [0.79, 1], [1, 0]]
+back_right_y = [[0, 0], [0.34, 0], [0.65, 4], [0.86, 1], [1, 0]]
+
+[[actions]]
+on = "double_click"
+seconds = 0.73
+say = "BORF!"
+[actions.tracks]
+head_pitch = [[0, 0], [0.34, -27], [0.65, -15], [1, 0]]
+front_left_y = [[0, 0], [0.36, 18], [0.7, 15], [1, 0]]
+front_left_z = [[0, 0], [0.35, 11], [0.72, 10], [1, 0]]
+mouth = [[0, 0], [0.32, 1], [0.6, 0.9], [1, 0]]
+
+[[actions]]
+on = "right_click"
+seconds = 1.1
+[actions.tracks]
+head_roll = [[0, 0], [0.3, -22], [0.72, -18], [1, 0]]
+ear_out_left = [[0, 0], [0.23, 23], [0.5, 6], [1, 0]]
+
+[[actions]]
+on = "middle_click"
+seconds = 0.84
+effect = "spark"
+[actions.tracks]
+eye_open = [[0, 0], [0.24, 0.7], [0.72, 0.6], [1, 0]]
+ear_out = [[0, 0], [0.24, 33], [0.68, 25], [1, 0]]
+mouth = [[0, 0], [0.23, 0.46], [0.7, 0.37], [1, 0]]

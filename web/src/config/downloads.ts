@@ -1,24 +1,17 @@
 export type DownloadChannel = 'mirror' | 'direct';
 
 export const REPO_URL = 'https://github.com/Mars-Sea/PawCursor';
-export const RELEASES_URL = 'https://github.com/Mars-Sea/PawCursor/releases/latest';
+export const RELEASES_URL = `${REPO_URL}/releases/latest`;
+const DOWNLOAD_URL = `${RELEASES_URL}/download`;
 
-export const MAC_ARM64_URL =
-  'https://github.com/Mars-Sea/PawCursor/releases/latest/download/PawCursor-macos-arm64.dmg';
-export const MAC_X64_URL =
-  'https://github.com/Mars-Sea/PawCursor/releases/latest/download/PawCursor-macos-x86_64.dmg';
-export const WIN_X64_URL =
-  'https://github.com/Mars-Sea/PawCursor/releases/latest/download/PawCursor-windows-x86_64.exe';
-export const WIN_ARM64_URL =
-  'https://github.com/Mars-Sea/PawCursor/releases/latest/download/PawCursor-windows-arm64.exe';
-export const LINUX_X64_APPIMAGE_URL =
-  'https://github.com/Mars-Sea/PawCursor/releases/latest/download/PawCursor-linux-x86_64.AppImage';
-export const LINUX_X64_DEB_URL =
-  'https://github.com/Mars-Sea/PawCursor/releases/latest/download/PawCursor-linux-x86_64.deb';
-export const LINUX_ARM64_APPIMAGE_URL =
-  'https://github.com/Mars-Sea/PawCursor/releases/latest/download/PawCursor-linux-arm64.AppImage';
-export const LINUX_ARM64_DEB_URL =
-  'https://github.com/Mars-Sea/PawCursor/releases/latest/download/PawCursor-linux-arm64.deb';
+export const MAC_ARM64_URL = `${DOWNLOAD_URL}/PawCursor-macos-arm64.dmg`;
+export const MAC_X64_URL = `${DOWNLOAD_URL}/PawCursor-macos-x86_64.dmg`;
+export const WIN_X64_URL = `${DOWNLOAD_URL}/PawCursor-windows-x86_64.exe`;
+export const WIN_ARM64_URL = `${DOWNLOAD_URL}/PawCursor-windows-arm64.exe`;
+export const LINUX_X64_APPIMAGE_URL = `${DOWNLOAD_URL}/PawCursor-linux-x86_64.AppImage`;
+export const LINUX_X64_DEB_URL = `${DOWNLOAD_URL}/PawCursor-linux-x86_64.deb`;
+export const LINUX_ARM64_APPIMAGE_URL = `${DOWNLOAD_URL}/PawCursor-linux-arm64.AppImage`;
+export const LINUX_ARM64_DEB_URL = `${DOWNLOAD_URL}/PawCursor-linux-arm64.deb`;
 
 const DEFAULT_PRIMARY_PROXY = 'https://ghfast.top/';
 const DEFAULT_FALLBACK_PROXY = 'https://gh-proxy.com/';
@@ -30,7 +23,7 @@ function normalizeProxyPrefix(raw: string | undefined): string | null {
   return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
 }
 
-export interface MirrorNode {
+interface MirrorNode {
   prefix: string;
   host: string;
 }

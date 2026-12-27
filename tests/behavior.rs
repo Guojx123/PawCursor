@@ -151,14 +151,20 @@ fn feedback_draws_effects_and_optional_drag_props_without_leaking() {
         assert!(c.fired(Trigger::Drag));
         let figure = p.figure(&c);
         assert!(!figure.overflowed);
-        counts.push(figure.strokes.len());
+        let toy_strokes = c.yarn.map_or(0, |y| {
+            let toy = p.toy_figure(y);
+            assert!(!toy.overflowed);
+            toy.strokes.len()
+        });
+        counts.push(toy_strokes);
         c.update(0.1, input);
         assert!(!c.fired(Trigger::Drag));
         assert_eq!(c.yarn.is_some(), prop != "off");
         c.set_manner(rig("").manner);
         assert!(c.yarn.is_none() && !c.fired(Trigger::Drag));
     }
-    assert!(counts[1..].iter().all(|&n| n > counts[0]), "{counts:?}");
+    assert_eq!(counts[0], 0);
+    assert!(counts[1..].iter().all(|&n| n > 0), "{counts:?}");
 }
 
 #[cfg(feature = "desktop")]

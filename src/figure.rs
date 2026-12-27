@@ -6,8 +6,8 @@ mod morphologies;
 
 use crate::cat::{Cat, GROUND_Y, HEIGHT_Y, dir, to_screen, wrap};
 use crate::pet::{
-    self, ArmStyle, BeakStyle, Bone, EarShape, Hex, MAX_PART_COLORS, MarkShape, Morphology, Nest, NestBadge,
-    NestStyle, Rig, Surface, TailStyle, WingStyle,
+    self, ArmStyle, BeakStyle, Bone, EarShape, Hex, MAX_PART_COLORS, MarkShape, Morphology, Nest, NestBadge, NestStyle,
+    Rig, Surface, TailStyle, WingStyle,
 };
 use crate::pose::{self, Pose};
 use glam::{Vec2, Vec3, vec2, vec3};
@@ -145,6 +145,23 @@ const WHITE: Color = [1.0, 1.0, 1.0];
 const GREY: Color = [0.32, 0.32, 0.34];
 const TONGUE: Color = [0.949, 0.529, 0.549]; // #F2878C
 
+/// A single fading paw print drawn along the startup intro depth path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IntroPawPrint {
+    pub offset: Vec2,
+    pub scale: f32,
+    pub alpha: f32,
+}
+
+/// Ground-plane startup intro trail (landing ripple ring + fading paw prints)
+/// rendered strictly below the pet on the secondary overlay stage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IntroTrail {
+    /// Landing dust/light ripple: `(offset, radius, alpha)`.
+    pub ripple: Option<(Vec2, f32, f32)>,
+    pub prints: Vec<IntroPawPrint>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Figure {
     pub overflowed: bool,
@@ -181,6 +198,64 @@ pub struct Figure {
     pub group_blend: [[f32; 4]; MAX_GROUPS],
     /// Per-group inner crease parameters: `(strength, z_min, z_max, other_exclude_mask)`.
     pub group_crease: [[f32; 4]; MAX_GROUPS],
+}
+
+/// Shared uniform layout for WGSL and WebGL2 std140. All entries are vec4-aligned.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Scene {
+    view: [f32; 4],
+    place: [f32; 4],
+    shadow: [f32; 4],
+    fur: [f32; 4],
+    line: [f32; 4],
+    ears: [f32; 4],
+    bounds: [f32; 4],
+    screen: [f32; 4],
+    tints: [[f32; 4]; GROUPS],
+    pads: [[f32; 4]; 4],
+    group_blend: [[f32; 4]; MAX_GROUPS],
+    group_crease: [[f32; 4]; MAX_GROUPS],
+    prims: [Prim; MAX_PRIMS],
+    strokes: [Stroke; MAX_STROKES],
+}
+
+const _: () = {
+    use std::mem::offset_of;
+    assert!(size_of::<Scene>() == 15936);
+    assert!(offset_of!(Scene, tints) == 128);
+    assert!(offset_of!(Scene, pads) == 384);
+    assert!(offset_of!(Scene, group_blend) == 448);
+    assert!(offset_of!(Scene, group_crease) == 640);
+    assert!(offset_of!(Scene, prims) == 832);
+    assert!(offset_of!(Scene, strokes) == 4672);
+};
+
+/// Pack one draw in physical pixels. Desktop windows are square, browser canvases may not be.
+pub fn pack_scene(figure: &Figure, origin: Vec2, unit: f32, width_px: f32, height_px: f32) -> Scene {
+    let mut scene = <Scene as bytemuck::Zeroable>::zeroed();
+    let prim_count = figure.prims.len().min(MAX_PRIMS);
+    let stroke_count = figure.strokes.len().min(MAX_STROKES);
+    let shadow_on = f32::from(figure.shadow_radius > 0.0);
+    scene.view = [unit, prim_count as f32, figure.marks as f32, stroke_count as f32];
+    scene.place = [origin.x, origin.y, figure.shadow_radii.x * shadow_on, figure.shadow_radii.y * shadow_on];
+    scene.shadow = [figure.shadow_center.x, figure.shadow_center.y, figure.shadow_alpha * shadow_on, figure.crouch_g];
+    scene.fur = [figure.fur[0], figure.fur[1], figure.fur[2], figure.outline_w];
+    scene.line = [figure.line[0], figure.line[1], figure.line[2], figure.pads.len().min(4) as f32];
+    scene.ears = [figure.ear_tips[0].x, figure.ear_tips[0].y, figure.ear_tips[1].x, figure.ear_tips[1].y];
+    scene.bounds = figure.bounds();
+    let flags = [figure.tinted, figure.extras];
+    let flags: u32 = flags.iter().enumerate().map(|(i, &on)| u32::from(on) << i).sum();
+    scene.screen = [1.0 / width_px.max(1.0), 1.0 / height_px.max(1.0), figure.ball, flags as f32];
+    scene.tints = figure.tints.map(|[r, g, b]| [r, g, b, 1.0]);
+    for (to_pad, from_pad) in scene.pads.iter_mut().zip(&figure.pads) {
+        *to_pad = *from_pad;
+    }
+    scene.group_blend = figure.group_blend;
+    scene.group_crease = figure.group_crease;
+    scene.prims[..prim_count].copy_from_slice(&figure.prims[..prim_count]);
+    scene.strokes[..stroke_count].copy_from_slice(&figure.strokes[..stroke_count]);
+    scene
 }
 
 /// Converts a world point `(world_x, world_y_ground, world_z_up)` into camera space
@@ -536,12 +611,8 @@ impl Figure {
 
         self.group_blend[Part::Body as usize] = [2.2, 0.0, 0.0, GRP_ACTIVE as f32];
         self.group_blend[Part::Skull as usize] = [1.4, 4.2, 1.0, GRP_ACTIVE as f32];
-        self.group_crease[Part::Skull as usize] = [
-            mix(0.45, 0.88, ball_fade),
-            0.8,
-            5.0,
-            (Part::Skull.bit() | Part::EarL.bit() | Part::EarR.bit()) as f32,
-        ];
+        self.group_crease[Part::Skull as usize] =
+            [mix(0.45, 0.88, ball_fade), 0.8, 5.0, (Part::Skull.bit() | Part::EarL.bit() | Part::EarR.bit()) as f32];
         self.configure_ear_groups(ball_fade);
         for part in [Part::LegFL, Part::LegFR, Part::LegBL, Part::LegBR] {
             let idx = part as usize;
@@ -1538,9 +1609,6 @@ impl Figure {
         }
 
         self.flourishes(cat, head);
-        if let Some(yarn) = cat.yarn {
-            self.toy(yarn, f);
-        }
         if f.bubble
             && let Some((text, open)) = cat.says()
             && open > 0.02
@@ -1555,13 +1623,24 @@ impl Figure {
         }
     }
 
+    /// Standalone interactive toy figure drawn at local ground origin `(0, 0)`
+    /// for its own independent overlay stage / scene.
+    pub fn toy_only(yarn: crate::cat::Yarn, f: &pet::Feedback) -> Self {
+        let mut fig = Self::default();
+        fig.toy(yarn, f);
+        fig
+    }
+
     fn yarn_ball(&mut self, yarn: crate::cat::Yarn) {
-        let center = yarn.ground - vec2(0.0, 9.0 + yarn.height);
+        let lift = yarn.height.min(58.0);
+        let center = vec2(0.0, -(9.5 + lift));
         let alpha = yarn.opacity;
-        self.disc2(yarn.ground, vec2(8.0, 2.5), INK, 0.15 * alpha);
+        let shadow_scale = 1.0 / (1.0 + lift * 0.014);
+        let shadow_alpha = 0.22 / (1.0 + lift * 0.022);
+        self.disc2(Vec2::ZERO, vec2(8.5, 2.7) * shadow_scale, INK, shadow_alpha * alpha);
         let coral = [0.87, 0.24, 0.19];
         let light = [1.0, 0.65, 0.48];
-        for (radius, color) in [(10.6, STICKER), (9.3, INK), (8.3, coral)] {
+        for (radius, color) in [(10.8, STICKER), (9.5, INK), (8.5, coral)] {
             self.disc2(center, Vec2::splat(radius), color, alpha);
         }
         // Short curved strands wrap with the ball, independent of its shadow.
@@ -1654,6 +1733,39 @@ impl Figure {
         }
     }
 
+    /// Renders the startup intro landing ripple and fading perspective paw prints.
+    pub fn intro_trail(trail: &IntroTrail) -> Self {
+        let mut fig = Self::default();
+        if let Some((center, radius, alpha)) = trail.ripple
+            && alpha > 0.01
+        {
+            let radii = vec2(radius, radius * 0.34);
+            fig.ring2(center, radii, 2.2, INK, alpha * 0.22);
+            fig.ring2(center, radii, 1.4, STICKER, alpha * 0.72);
+        }
+        for print in &trail.prints {
+            if print.alpha <= 0.01 || print.scale <= 0.05 {
+                continue;
+            }
+            let s = print.scale;
+            let a = print.alpha;
+            // Draw subtle dark rim first, then bright sticker fill so prints read clearly
+            // on both bright and dark desktop wallpapers.
+            let pads: [(Vec2, Vec2); 4] = [
+                (vec2(0.0, 2.6), vec2(5.2, 4.1)),
+                (vec2(-4.8, -2.5), vec2(2.1, 2.5)),
+                (vec2(0.0, -4.4), vec2(2.2, 2.6)),
+                (vec2(4.8, -2.5), vec2(2.1, 2.5)),
+            ];
+            for (delta, rad) in pads {
+                let c = print.offset + delta * s;
+                fig.disc2(c, (rad + Vec2::splat(0.9)) * s, INK, a * 0.24);
+                fig.disc2(c, rad * s, STICKER, a * 0.62);
+            }
+        }
+        fig
+    }
+
     /// Clean standalone cat-head badge (skull + ears + face, no cropped torso) for menu bar / tray icons.
     pub fn tray_icon(rig: &Rig) -> Self {
         let cat = Cat::portrait();
@@ -1689,11 +1801,6 @@ impl Figure {
             fig.configure_beak_group(1.0);
         }
         fig
-    }
-
-    /// Default cozy plush cat bed.
-    pub fn cat_bed(scale: f32) -> Self {
-        Self::nest(&Nest::default(), scale)
     }
 
     /// Corner nest styled for a pet, in the same cel-shaded die-cut sticker style.
@@ -2541,9 +2648,12 @@ impl Figure {
     }
     fn toy(&mut self, yarn: crate::cat::Yarn, f: &pet::Feedback) {
         use pet::Prop::*;
-        let center = yarn.ground - vec2(0., 9. + yarn.height);
+        let lift = yarn.height.min(58.0);
+        let center = vec2(0., -(9.5 + lift));
         let color = f.accent.0;
         let alpha = yarn.opacity;
+        let shadow_scale = 1.0 / (1.0 + lift * 0.014);
+        let shadow_alpha = 0.20 / (1.0 + lift * 0.022);
         let axis = dir(yarn.angle);
         let pos = |x, y| center + axis.rotate(vec2(x, y));
         let line =
@@ -2552,11 +2662,13 @@ impl Figure {
             Off => {}
             Yarn => self.yarn_ball(yarn),
             Orb => {
+                self.disc2(Vec2::ZERO, vec2(8.0, 2.5) * shadow_scale, INK, shadow_alpha * alpha);
                 self.disc2(center, Vec2::splat(10.), color, 0.32 * alpha);
                 self.disc2(center, Vec2::splat(7.), color, alpha);
                 self.disc2(center - vec2(2., 3.), Vec2::splat(2.5), WHITE, alpha);
             }
             Bone => {
+                self.disc2(Vec2::ZERO, vec2(9.0, 2.5) * shadow_scale, INK, shadow_alpha * alpha);
                 for (r, c) in [(4.4, INK), (3.1, STICKER)] {
                     line(self, pos(-8., 0.), pos(8., 0.), r - 0.8, c);
                     for x in [-8., 8.] {
@@ -2567,6 +2679,7 @@ impl Figure {
                 }
             }
             Letter | Book => {
+                self.disc2(Vec2::ZERO, vec2(9.0, 2.5) * shadow_scale, INK, shadow_alpha * alpha);
                 for (r, c) in [(7.8, INK), (6.6, STICKER)] {
                     line(self, pos(-5., 0.), pos(5., 0.), r, c);
                 }
@@ -2734,7 +2847,7 @@ mod tests {
             let pet = Pet::open(&path).unwrap_or_else(|e| panic!("{e}"));
             assert_all_valid(rig(&pet), &pet.manner);
         }
-        assert_valid(&Figure::cat_bed(1.0), "cat bed");
+        assert_valid(&Figure::nest(&Nest::default(), 1.0), "cat bed");
         for style in NestStyle::ALL {
             for badge in NestBadge::ALL {
                 let nest = Nest { style, badge: Some(badge), scale: 1.15, ..Default::default() };

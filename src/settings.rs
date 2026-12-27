@@ -19,11 +19,24 @@ pub struct Settings {
     pub sound: bool,
     pub yarn: bool,
     pub swipe_to_nest: bool,
+    /// Pause pet mode automatically while watching fullscreen video or playing fullscreen games.
+    pub hide_on_fullscreen: bool,
+    /// Play the startup peek-and-walk intro animation when launching the app.
+    pub startup_animation: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { size: 100, pet: PET.into(), replace: true, sound: false, yarn: false, swipe_to_nest: false }
+        Settings {
+            size: 100,
+            pet: PET.into(),
+            replace: true,
+            sound: false,
+            yarn: false,
+            swipe_to_nest: false,
+            hide_on_fullscreen: true,
+            startup_animation: true,
+        }
     }
 }
 
@@ -73,6 +86,12 @@ impl Settings {
                 ("yarn", value) => settings.yarn = value.parse().unwrap_or(settings.yarn),
                 ("sound", value) => settings.sound = value.parse().unwrap_or(settings.sound),
                 ("swipe_to_nest", value) => settings.swipe_to_nest = value.parse().unwrap_or(settings.swipe_to_nest),
+                ("hide_on_fullscreen", value) => {
+                    settings.hide_on_fullscreen = value.parse().unwrap_or(settings.hide_on_fullscreen)
+                }
+                ("startup_animation", value) => {
+                    settings.startup_animation = value.parse().unwrap_or(settings.startup_animation)
+                }
                 ("replace", value) => settings.replace = value.parse().unwrap_or(settings.replace),
                 _ => {}
             }
@@ -82,8 +101,15 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "size={}\ncat={}\nreplace={}\nsound={}\nswipe_to_nest={}\nyarn={}\n",
-            self.size, self.pet, self.replace, self.sound, self.swipe_to_nest, self.yarn
+            "size={}\ncat={}\nreplace={}\nsound={}\nswipe_to_nest={}\nyarn={}\nhide_on_fullscreen={}\nstartup_animation={}\n",
+            self.size,
+            self.pet,
+            self.replace,
+            self.sound,
+            self.swipe_to_nest,
+            self.yarn,
+            self.hide_on_fullscreen,
+            self.startup_animation
         )
     }
 }
@@ -94,8 +120,16 @@ mod tests {
 
     #[test]
     fn reads_what_it_wrote() {
-        let settings =
-            Settings { size: 160, pet: "小 虎".into(), replace: false, sound: true, yarn: true, swipe_to_nest: true };
+        let settings = Settings {
+            size: 160,
+            pet: "小 虎".into(),
+            replace: false,
+            sound: true,
+            yarn: true,
+            swipe_to_nest: true,
+            hide_on_fullscreen: false,
+            startup_animation: false,
+        };
         assert_eq!(Settings::parse(&settings.text()), settings);
     }
 

@@ -54,6 +54,11 @@ export class WebGLFigureRenderer {
     this.program = program;
 
     const blockIdx = gl.getUniformBlockIndex(program, 'SceneBlock');
+    if (blockIdx === gl.INVALID_INDEX ||
+        gl.getActiveUniformBlockParameter(program, blockIdx, gl.UNIFORM_BLOCK_DATA_SIZE) !== SCENE_BYTE_LENGTH) {
+      gl.deleteProgram(program);
+      throw new Error('Scene layout does not match the WebGL uniform buffer');
+    }
     gl.uniformBlockBinding(program, blockIdx, 0);
 
     this.uHeightLoc = gl.getUniformLocation(program, 'u_height');

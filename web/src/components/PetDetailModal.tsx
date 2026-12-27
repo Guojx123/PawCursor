@@ -124,7 +124,7 @@ export function PetDetailModal({
         patch.voice = check.voice || pet.voice;
         patch.nestStyle = check.nestStyle || pet.nestStyle;
         patch.gait = check.gait || pet.gait;
-        patch.actionsCount = check.actions?.length ?? pet.actionsCount;
+        patch.actionsCount = check.actions?.length ?? 0;
         const renderedPreview = engine.renderTomlPreview(draftSource, 3, 240);
         if (renderedPreview) patch.previewBase64 = renderedPreview;
       }

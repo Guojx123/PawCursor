@@ -1,6 +1,6 @@
 //! The icon in the menu bar or the notification area, and the shortcut.
 
-use crate::{pets::Entry, platform, settings::Settings};
+use crate::{pets::Entry, platform, settings::Settings, update};
 use cat_cursor::{
     pet::Pet,
     render::{Renderer, unmultiply},
@@ -25,6 +25,10 @@ pub enum Command {
     Sound(bool),
     Yarn(bool),
     Swipe(bool),
+    HideOnFullscreen(bool),
+    StartupAnimation(bool),
+    Autostart(bool),
+    Update,
     Size(u32),
     Pet(String),
     /// Shows where pets go.
@@ -77,6 +81,10 @@ pub struct Tray {
     sound: CheckMenuItem,
     yarn: CheckMenuItem,
     swipe: CheckMenuItem,
+    hide_on_fullscreen: CheckMenuItem,
+    startup_animation: CheckMenuItem,
+    autostart: CheckMenuItem,
+    update: MenuItem,
     sizes: Choice<u32>,
     pets: Choice<String>,
     pets_menu: Submenu,
@@ -97,10 +105,14 @@ impl Tray {
         let shortcut = if cfg!(target_os = "macos") { "⌃⌥C" } else { "Ctrl+Alt+C" };
         let show = CheckMenuItem::new(format!("显示小猫（{shortcut}）"), true, true, None);
         let replace = CheckMenuItem::new("用小圆点代替箭头", true, settings.replace, None);
-        let yarn = CheckMenuItem::new("拖动时玩毛线球", true, settings.yarn, None);
+        let yarn = CheckMenuItem::new("互动毛线球", true, settings.yarn, None);
         let sound = CheckMenuItem::new("动作音效", true, settings.sound, None);
         let swipe = CheckMenuItem::new("左右快滑回窝", true, settings.swipe_to_nest, None);
         let nest = CheckMenuItem::new("回窝休息", true, false, None);
+        let hide_on_fullscreen = CheckMenuItem::new("全屏时自动隐藏", true, settings.hide_on_fullscreen, None);
+        let startup_animation = CheckMenuItem::new("启动入场动画", true, settings.startup_animation, None);
+        let autostart = CheckMenuItem::new("开机自启动", true, platform::autostart_enabled(), None);
+        let update = MenuItem::new(update::Updater::initial_label(), true, None);
         let sizes = Choice::new(SIZES.map(|size| (size, format!("{size}%"))), settings.size);
         let pets = pet_items(pets, &settings.pet);
         let pets_menu = pets.menu("宠物")?;
@@ -116,9 +128,14 @@ impl Tray {
             &swipe,
             &yarn,
             &sound,
+            &hide_on_fullscreen,
             &PredefinedMenuItem::separator(),
             &pets_menu,
             &sizes.menu("大小")?,
+            &PredefinedMenuItem::separator(),
+            &autostart,
+            &startup_animation,
+            &update,
             &PredefinedMenuItem::separator(),
             &quit,
         ])?;
@@ -142,6 +159,10 @@ impl Tray {
             sound,
             yarn,
             swipe,
+            hide_on_fullscreen,
+            startup_animation,
+            autostart,
+            update,
             sizes,
             pets,
             pets_menu,
@@ -154,6 +175,16 @@ impl Tray {
 
     pub fn set_resting(&self, resting: bool) {
         self.nest.set_checked(resting);
+    }
+
+    pub fn set_autostart(&self, enabled: bool) {
+        self.autostart.set_checked(enabled);
+    }
+
+    pub fn set_update_status(&self, text: &str, enabled: bool, tooltip: &str) {
+        self.update.set_text(text);
+        self.update.set_enabled(enabled);
+        let _ = self.icon.set_tooltip(Some(tooltip));
     }
 
     pub fn next(&self) -> Option<Command> {
@@ -176,6 +207,14 @@ impl Tray {
                 return Some(Command::Swipe(self.swipe.is_checked()));
             } else if event.id == self.nest.id() {
                 return Some(Command::Nest(self.nest.is_checked()));
+            } else if event.id == self.hide_on_fullscreen.id() {
+                return Some(Command::HideOnFullscreen(self.hide_on_fullscreen.is_checked()));
+            } else if event.id == self.startup_animation.id() {
+                return Some(Command::StartupAnimation(self.startup_animation.is_checked()));
+            } else if event.id == self.autostart.id() {
+                return Some(Command::Autostart(self.autostart.is_checked()));
+            } else if event.id == self.update.id() {
+                return Some(Command::Update);
             } else if event.id == self.quit.id() {
                 return Some(Command::Quit);
             } else if let Some(size) = self.sizes.pick(&event) {

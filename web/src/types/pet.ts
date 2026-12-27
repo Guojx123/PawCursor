@@ -1,6 +1,6 @@
 export type PetKind = 'rig';
 
-export type NestStyleName = 'cushion' | 'box' | 'basket' | 'grass' | 'cloud' | 'pad';
+type NestStyleName = 'cushion' | 'box' | 'basket' | 'grass' | 'cloud' | 'pad';
 
 export interface PetActionMeta {
   on: string;
@@ -18,6 +18,7 @@ export interface PetValidationResult {
   description?: string;
   voice?: string;
   kind?: PetKind;
+  morphology?: string;
   nestStyle?: NestStyleName;
   nestBadge?: string;
   gait?: string;

@@ -1,8 +1,14 @@
 //! Short, opt-in cues. All samples live in the executable. No audio device is
 //! opened during startup, preview rendering or silent use.
-use cat_cursor::{cat::Cat, volume::Change};
+#[cfg(test)]
+use cat_cursor::volume::Change;
+use cat_cursor::{
+    cat::{Cat, CueEvents},
+    pet::Cue,
+};
 
-use cat_cursor::pet::Cue;
+const EVENT_COOLDOWN: f32 = 0.08;
+
 trait Sample {
     #[cfg(target_os = "linux")]
     fn name(self) -> &'static str;
@@ -38,71 +44,8 @@ impl Sample for Cue {
 }
 
 #[derive(Default)]
-struct Events {
-    contact: bool,
-    brushing: bool,
-    fallen: bool,
-    purring: bool,
-    sleeping: bool,
-    voice_wait: f32,
-    source: Option<Cue>,
-    event_wait: f32,
-}
-impl Events {
-    fn step(&mut self, cat: &Cat, dt: f32, volume_changed: bool) -> Option<Cue> {
-        let cue = self.original(cat, dt, volume_changed);
-        let f = cat.feedback();
-        self.source = None;
-        self.event_wait = (self.event_wait - dt).max(0.);
-        if f.silent {
-            return None;
-        }
-        if let Some(&sound) = f.event_sounds.iter().rev().find_map(|(t, c)| cat.fired(*t).then_some(c)) {
-            if self.event_wait > 0. || sound == Cue::Off {
-                return None;
-            }
-            self.event_wait = 0.08;
-            return Some(sound);
-        }
-        self.source = cue;
-        cue.map(|c| f.sounds.get(&c).copied().unwrap_or(c)).filter(|c| *c != Cue::Off)
-    }
-    fn original(&mut self, cat: &Cat, dt: f32, volume_changed: bool) -> Option<Cue> {
-        let edge = |was: &mut bool, now| !std::mem::replace(was, now) && now;
-        let pat = edge(&mut self.contact, cat.impact > 0.45);
-        let brush = edge(&mut self.brushing, cat.ball > 0.35 || cat.stretch > 0.5);
-        let fall = edge(&mut self.fallen, cat.fall > 0.75);
-        let purr = edge(&mut self.purring, cat.purr > 0.35 || cat.hearts > 0.35);
-        let sleep = edge(&mut self.sleeping, cat.sleep > 0.9);
-        self.voice_wait = (self.voice_wait - dt).max(0.0);
-        if volume_changed
-            && let Some(event) = cat.volume
-            && self.voice_wait == 0.0
-            && !matches!(event.change, Change::Muted | Change::ToggleMute)
-            && event.level != Some(0.0)
-        {
-            self.voice_wait = 1.35;
-            return Some(if event.loud() { Cue::Meow } else { Cue::Mew });
-        }
-        if pat {
-            Some(Cue::Pat)
-        } else if fall {
-            Some(Cue::Fall)
-        } else if brush {
-            Some(Cue::Brush)
-        } else if purr {
-            Some(Cue::Purr)
-        } else if sleep {
-            Some(Cue::Sleep)
-        } else {
-            None
-        }
-    }
-}
-
-#[derive(Default)]
 pub struct Sounds {
-    events: Events,
+    events: CueEvents,
     current: Option<Cue>,
     source: Option<Cue>,
     #[cfg(target_os = "macos")]
@@ -119,19 +62,12 @@ impl Sounds {
         {
             self.child = None;
         }
-        if !enabled
-            || cat.feedback().silent
-            || cat
-                .volume
-                .is_some_and(|v| matches!(v.change, Change::Muted | Change::ToggleMute) || v.level == Some(0.0))
-        {
+        if !enabled || CueEvents::muted(cat) {
             self.stop();
             return;
         }
-        let next = self.events.step(cat, dt, volume_changed);
-        if (self.source == Some(Cue::Purr) && !self.events.purring)
-            || (self.source == Some(Cue::Sleep) && !self.events.sleeping)
-        {
+        let next = self.events.step(cat, dt, volume_changed, EVENT_COOLDOWN);
+        if self.events.ended(self.source) {
             self.stop();
         }
         if let Some(cue) = next {
@@ -140,6 +76,16 @@ impl Sounds {
             self.source = self.events.source;
             self.play(cue);
         }
+    }
+
+    pub fn play_cue(&mut self, cue: Cue, enabled: bool) {
+        if !enabled || matches!(cue, Cue::Off) {
+            return;
+        }
+        self.stop();
+        self.current = Some(cue);
+        self.source = None;
+        self.play(cue);
     }
 
     pub fn stop(&mut self) {
@@ -237,18 +183,18 @@ fn cached_wav(name: &str, bytes: &[u8]) -> Option<std::path::PathBuf> {
 #[test]
 fn holding_a_key_does_not_replay_the_sound_every_frame() {
     use cat_cursor::{cat::Input, volume::Volume};
-    let mut events = Events::default();
+    let mut events = CueEvents::default();
     let mut cat = Cat::new(glam::Vec2::ZERO);
     let mut calls = 0;
     for _ in 0..45 {
         cat.update(1.0 / 60.0, Input { volume: Some(Volume::key(Change::Up)), ..Default::default() });
-        if events.step(&cat, 1.0 / 60.0, true) == Some(Cue::Meow) {
+        if events.step(&cat, 1.0 / 60.0, true, EVENT_COOLDOWN) == Some(Cue::Meow) {
             calls += 1;
         }
     }
     for _ in 0..70 {
         cat.update(1.0 / 60.0, Input::default());
-        assert_eq!(events.step(&cat, 1.0 / 60.0, false), None);
+        assert_eq!(events.step(&cat, 1.0 / 60.0, false, EVENT_COOLDOWN), None);
     }
     assert_eq!(calls, 1);
 }
@@ -261,7 +207,7 @@ fn feedback_selects_samples_and_respects_silence_without_opening_a_device() {
         volume::Volume,
     };
     use std::sync::Arc;
-    let mut events = Events::default();
+    let mut events = CueEvents::default();
     let mut cat = Cat::new(glam::Vec2::ZERO);
     let mut m = Manner::default();
     m.feedback.sounds.insert(Cue::Meow, Cue::Brush);
@@ -269,12 +215,12 @@ fn feedback_selects_samples_and_respects_silence_without_opening_a_device() {
     m.feedback.event_sounds.insert(Trigger::Loading, Cue::Purr);
     cat.set_manner(Arc::new(m.clone()));
     cat.update(0.02, Input { volume: Some(Volume::key(Change::Up)), ..Default::default() });
-    assert_eq!(events.step(&cat, 0.02, true), Some(Cue::Brush));
+    assert_eq!(events.step(&cat, 0.02, true, EVENT_COOLDOWN), Some(Cue::Brush));
     cat.impact = 1.;
-    assert_eq!(events.step(&cat, 0.02, false), None);
+    assert_eq!(events.step(&cat, 0.02, false, EVENT_COOLDOWN), None);
     for i in 0..20 {
         cat.update(0.05, Input { loading: true, ..Default::default() });
-        assert_eq!(events.step(&cat, 0.05, false), (i == 0).then_some(Cue::Purr));
+        assert_eq!(events.step(&cat, 0.05, false, EVENT_COOLDOWN), (i == 0).then_some(Cue::Purr));
         if i == 0 {
             assert_eq!(events.source, None);
         }
@@ -282,5 +228,5 @@ fn feedback_selects_samples_and_respects_silence_without_opening_a_device() {
     m.feedback.silent = true;
     cat.set_manner(Arc::new(m));
     cat.update(0.2, Input { loading: true, ..Default::default() });
-    assert_eq!(events.step(&cat, 0.2, false), None);
+    assert_eq!(events.step(&cat, 0.2, false, EVENT_COOLDOWN), None);
 }

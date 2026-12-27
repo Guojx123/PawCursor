@@ -2,12 +2,14 @@
 
 mod app;
 mod cli;
+mod intro;
 mod pets;
 mod platform;
 mod settings;
 mod skill;
 mod sound;
 mod tray;
+mod update;
 
 use std::{env, error::Error, process::ExitCode};
 use winit::event_loop::EventLoop;

@@ -6,36 +6,14 @@
 
 use bytemuck::Zeroable;
 use cat_cursor::{
-    cat::{Activity, Cat, Input},
-    figure::{Figure, GROUPS, MAX_GROUPS, MAX_PRIMS, MAX_STROKES, Prim, Stroke},
-    pet::{Cue, Effect, Gait, NestBadge, NestStyle, Pet, Trigger, validate_id},
+    cat::{Activity, Cat, CueEvents, Input},
+    figure::{Figure, Scene, pack_scene},
+    pet::{Cue, Effect, Gait, Pet, Trigger, validate_id},
     signals::{Shake, ShakeDetector},
     volume::{Change, Volume},
 };
 use glam::{DVec2, Vec2, vec2};
 use serde::Serialize;
-use std::f32::consts::PI;
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct Scene {
-    pub view: [f32; 4],
-    pub place: [f32; 4],
-    pub shadow: [f32; 4],
-    pub fur: [f32; 4],
-    pub line: [f32; 4],
-    pub ears: [f32; 4],
-    pub bounds: [f32; 4],
-    pub screen: [f32; 4],
-    pub tints: [[f32; 4]; GROUPS],
-    pub pads: [[f32; 4]; 4],
-    pub group_blend: [[f32; 4]; MAX_GROUPS],
-    pub group_crease: [[f32; 4]; MAX_GROUPS],
-    pub prims: [Prim; MAX_PRIMS],
-    pub strokes: [Stroke; MAX_STROKES],
-}
-
-const _: () = assert!(size_of::<Scene>() == 15936);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -51,17 +29,19 @@ pub struct FrameState {
     pub is_settled_in_nest: u32,
     pub activity: u32,
     pub posture: u32,
-    pub pad: u32,
+    pub draw_toy: u32,
 }
+
+// Mirrors the DataView offsets in wasmEngine.ts. The last word was padding
+// before draw_toy, so size alone cannot detect a stale engine.
+const _: () = {
+    assert!(size_of::<FrameState>() == 48);
+    assert!(std::mem::offset_of!(FrameState, draw_toy) == 44);
+};
 
 #[derive(Default)]
 struct SoundEvents {
-    contact: bool,
-    brushing: bool,
-    fallen: bool,
-    purring: bool,
-    sleeping: bool,
-    voice_wait: f32,
+    events: CueEvents,
     current: Option<Cue>,
 }
 
@@ -71,21 +51,15 @@ impl SoundEvents {
     }
 
     fn step(&mut self, cat: &Cat, dt: f32, volume_changed: bool, enabled: bool) -> (u32, u32) {
-        if !enabled
-            || cat.feedback().silent
-            || cat
-                .volume
-                .is_some_and(|v| matches!(v.change, Change::Muted | Change::ToggleMute) || v.level == Some(0.0))
-        {
+        if !enabled || CueEvents::muted(cat) {
             let stopped = self.current.take().is_some();
             return (0, u32::from(stopped));
         }
 
-        let cue = self.detect(cat, dt, volume_changed);
+        // Web emits every event and tracks the playing sample after remapping.
+        let cue = self.events.step(cat, dt, volume_changed, 0.0);
         let mut stop = false;
-        if (self.current == Some(Cue::Purr) && !self.purring)
-            || (self.current == Some(Cue::Sleep) && !self.sleeping)
-        {
+        if self.events.ended(self.current) {
             self.current = None;
             stop = true;
         }
@@ -94,50 +68,6 @@ impl SoundEvents {
             return (cue_code(next), 1);
         }
         (0, u32::from(stop))
-    }
-
-    fn detect(&mut self, cat: &Cat, dt: f32, volume_changed: bool) -> Option<Cue> {
-        let base = self.original(cat, dt, volume_changed);
-        let f = cat.feedback();
-        if f.silent {
-            return None;
-        }
-        if let Some(&sound) = f.event_sounds.iter().rev().find_map(|(t, c)| cat.fired(*t).then_some(c)) {
-            return (sound != Cue::Off).then_some(sound);
-        }
-        base.map(|c| f.sounds.get(&c).copied().unwrap_or(c)).filter(|c| *c != Cue::Off)
-    }
-
-    fn original(&mut self, cat: &Cat, dt: f32, volume_changed: bool) -> Option<Cue> {
-        let edge = |was: &mut bool, now| !std::mem::replace(was, now) && now;
-        let pat = edge(&mut self.contact, cat.impact > 0.45);
-        let brush = edge(&mut self.brushing, cat.ball > 0.35 || cat.stretch > 0.5);
-        let fall = edge(&mut self.fallen, cat.fall > 0.75);
-        let purr = edge(&mut self.purring, cat.purr > 0.35 || cat.hearts > 0.35);
-        let sleep = edge(&mut self.sleeping, cat.sleep > 0.9);
-        self.voice_wait = (self.voice_wait - dt).max(0.0);
-        if volume_changed
-            && let Some(event) = cat.volume
-            && self.voice_wait == 0.0
-            && !matches!(event.change, Change::Muted | Change::ToggleMute)
-            && event.level != Some(0.0)
-        {
-            self.voice_wait = 1.35;
-            return Some(if event.loud() { Cue::Meow } else { Cue::Mew });
-        }
-        if pat {
-            Some(Cue::Pat)
-        } else if fall {
-            Some(Cue::Fall)
-        } else if brush {
-            Some(Cue::Brush)
-        } else if purr {
-            Some(Cue::Purr)
-        } else if sleep {
-            Some(Cue::Sleep)
-        } else {
-            None
-        }
     }
 }
 
@@ -152,42 +82,6 @@ fn cue_code(cue: Cue) -> u32 {
         Cue::Purr => 6,
         Cue::Sleep => 7,
     }
-}
-
-fn pack_scene(figure: &Figure, origin: Vec2, unit: f32, width_px: f32, height_px: f32) -> Scene {
-    let mut scene = Scene::zeroed();
-    let prim_count = figure.prims.len().min(MAX_PRIMS);
-    let stroke_count = figure.strokes.len().min(MAX_STROKES);
-    let shadow_on = f32::from(figure.shadow_radius > 0.0);
-    scene.view = [unit, prim_count as f32, figure.marks as f32, stroke_count as f32];
-    scene.place = [
-        origin.x,
-        origin.y,
-        figure.shadow_radii.x * shadow_on,
-        figure.shadow_radii.y * shadow_on,
-    ];
-    scene.shadow = [
-        figure.shadow_center.x,
-        figure.shadow_center.y,
-        figure.shadow_alpha * shadow_on,
-        figure.crouch_g,
-    ];
-    scene.fur = [figure.fur[0], figure.fur[1], figure.fur[2], figure.outline_w];
-    scene.line = [figure.line[0], figure.line[1], figure.line[2], figure.pads.len().min(4) as f32];
-    scene.ears = [figure.ear_tips[0].x, figure.ear_tips[0].y, figure.ear_tips[1].x, figure.ear_tips[1].y];
-    scene.bounds = figure.bounds();
-    let flags = [figure.tinted, figure.extras];
-    let flags: u32 = flags.iter().enumerate().map(|(i, &on)| u32::from(on) << i).sum();
-    scene.screen = [1.0 / width_px.max(1.0), 1.0 / height_px.max(1.0), figure.ball, flags as f32];
-    scene.tints = figure.tints.map(|[r, g, b]| [r, g, b, 1.0]);
-    for (to_pad, from_pad) in scene.pads.iter_mut().zip(&figure.pads) {
-        *to_pad = *from_pad;
-    }
-    scene.group_blend = figure.group_blend;
-    scene.group_crease = figure.group_crease;
-    scene.prims[..prim_count].copy_from_slice(&figure.prims[..prim_count]);
-    scene.strokes[..stroke_count].copy_from_slice(&figure.strokes[..stroke_count]);
-    scene
 }
 
 fn fitted_transform(bounds: [f32; 4], size_px: f32, fill: f32) -> (Vec2, f32) {
@@ -268,29 +162,6 @@ fn gait_name(gait: Gait) -> &'static str {
     }
 }
 
-fn nest_style_name(style: NestStyle) -> &'static str {
-    match style {
-        NestStyle::Cushion => "cushion",
-        NestStyle::Box => "box",
-        NestStyle::Basket => "basket",
-        NestStyle::Grass => "grass",
-        NestStyle::Cloud => "cloud",
-        NestStyle::Pad => "pad",
-    }
-}
-
-fn nest_badge_name(badge: NestBadge) -> &'static str {
-    match badge {
-        NestBadge::Paw => "paw",
-        NestBadge::Star => "star",
-        NestBadge::Heart => "heart",
-        NestBadge::Flower => "flower",
-        NestBadge::Bone => "bone",
-        NestBadge::Bolt => "bolt",
-        NestBadge::None => "none",
-    }
-}
-
 fn meta_from_pet(pet: &Pet) -> ValidationResult {
     let actions = pet
         .manner
@@ -313,8 +184,8 @@ fn meta_from_pet(pet: &Pet) -> ValidationResult {
         voice: Some(pet.manner.voice.clone()),
         kind: Some("rig".into()),
         morphology: Some(pet.rig.morphology.name().into()),
-        nest_style: Some(nest_style_name(pet.nest.style).into()),
-        nest_badge: pet.nest.badge.map(|b| nest_badge_name(b).into()),
+        nest_style: Some(pet.nest.style.name().into()),
+        nest_badge: pet.nest.badge.map(|b| b.name().into()),
         gait: Some(gait_name(pet.manner.habits.gait).into()),
         parts_count: Some(pet.rig.parts.len()),
         marks_count: Some(pet.rig.marks.len()),
@@ -360,11 +231,14 @@ pub struct Engine {
     pending_shake: Option<Shake>,
     pet_scene: Scene,
     nest_scene: Scene,
+    toy_scene: Scene,
     dot_scene: Scene,
     frame: FrameState,
     preview_scene: Scene,
     preview_nest_scene: Scene,
     preview_has_nest: u32,
+    // One editor draft, reused only by previews of the exact validated text.
+    validated: Option<(String, Pet)>,
     last_json: Vec<u8>,
 }
 
@@ -389,11 +263,13 @@ impl Engine {
             pending_shake: None,
             pet_scene: Scene::zeroed(),
             nest_scene: Scene::zeroed(),
+            toy_scene: Scene::zeroed(),
             dot_scene: Scene::zeroed(),
             frame: FrameState::default(),
             preview_scene: Scene::zeroed(),
             preview_nest_scene: Scene::zeroed(),
             preview_has_nest: 0,
+            validated: None,
             last_json: Vec::new(),
         }
     }
@@ -409,7 +285,16 @@ impl Engine {
         self.pet = pet;
     }
 
-    fn pack_preview(&mut self, pet: &Pet, mode: u32, size_px: f32) {
+    fn pack_preview(&mut self, text: &str, mode: u32, size_px: f32) -> bool {
+        let parsed;
+        let pet = match &self.validated {
+            Some((draft, pet)) if draft == text => pet,
+            _ => {
+                let Ok(fresh) = Pet::from_toml("preview", text) else { return false };
+                parsed = fresh;
+                &parsed
+            }
+        };
         self.preview_has_nest = 0;
         self.preview_nest_scene = Scene::zeroed();
 
@@ -456,16 +341,25 @@ impl Engine {
                 self.preview_scene = pack_scene(&fig, origin, unit, size_px, size_px);
             }
         }
+        true
     }
 }
 
-fn bytes_to_str<'a>(ptr: *const u8, len: usize) -> Result<&'a str, String> {
+// SAFETY: The host owns the initialized buffer for the entire borrow. Never
+// store the slice across an ABI call. An empty buffer may use a null pointer.
+unsafe fn bytes_to_str<'a>(ptr: *const u8, len: usize) -> Result<&'a str, String> {
     if len == 0 {
         return Ok("");
     }
     let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
     std::str::from_utf8(slice).map_err(|_| "invalid UTF-8 text".to_string())
 }
+
+// The C ABI is exported by symbol name, not through the Rust API. The host
+// must pair allocations with their original length, free each handle once,
+// and pass a live, exclusively owned engine for mutations. Input buffers
+// must not overlap the engine. Reacquire views after mutation or memory growth.
+// Keep raw pointer entry points unsafe even when called from Rust tests.
 
 // --- Memory management ---
 
@@ -478,7 +372,7 @@ pub extern "C" fn wasm_alloc(len: usize) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn wasm_dealloc(ptr: *mut u8, len: usize) {
+unsafe extern "C" fn wasm_dealloc(ptr: *mut u8, len: usize) {
     if !ptr.is_null() {
         unsafe {
             let _ = Vec::from_raw_parts(ptr, 0, len.max(1));
@@ -494,7 +388,7 @@ pub extern "C" fn engine_new() -> *mut Engine {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_free(ptr: *mut Engine) {
+unsafe extern "C" fn engine_free(ptr: *mut Engine) {
     if !ptr.is_null() {
         unsafe {
             let _ = Box::from_raw(ptr);
@@ -503,12 +397,12 @@ pub extern "C" fn engine_free(ptr: *mut Engine) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_json_ptr(engine: *const Engine) -> *const u8 {
+unsafe extern "C" fn engine_json_ptr(engine: *const Engine) -> *const u8 {
     unsafe { (*engine).last_json.as_ptr() }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_json_len(engine: *const Engine) -> u32 {
+unsafe extern "C" fn engine_json_len(engine: *const Engine) -> u32 {
     unsafe { (*engine).last_json.len() as u32 }
 }
 
@@ -518,29 +412,34 @@ pub extern "C" fn engine_scene_size() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_pet_scene_ptr(engine: *const Engine) -> *const u8 {
+unsafe extern "C" fn engine_pet_scene_ptr(engine: *const Engine) -> *const u8 {
     unsafe { bytemuck::bytes_of(&(*engine).pet_scene).as_ptr() }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_nest_scene_ptr(engine: *const Engine) -> *const u8 {
+unsafe extern "C" fn engine_nest_scene_ptr(engine: *const Engine) -> *const u8 {
     unsafe { bytemuck::bytes_of(&(*engine).nest_scene).as_ptr() }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_dot_scene_ptr(engine: *const Engine) -> *const u8 {
+unsafe extern "C" fn engine_toy_scene_ptr(engine: *const Engine) -> *const u8 {
+    unsafe { bytemuck::bytes_of(&(*engine).toy_scene).as_ptr() }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn engine_dot_scene_ptr(engine: *const Engine) -> *const u8 {
     unsafe { bytemuck::bytes_of(&(*engine).dot_scene).as_ptr() }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_frame_state_ptr(engine: *const Engine) -> *const FrameState {
+unsafe extern "C" fn engine_frame_state_ptr(engine: *const Engine) -> *const FrameState {
     unsafe { &(*engine).frame as *const FrameState }
 }
 
 // --- Pet loading & validation ---
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_load_toml(
+unsafe extern "C" fn engine_load_toml(
     engine: *mut Engine,
     id_ptr: *const u8,
     id_len: usize,
@@ -549,8 +448,8 @@ pub extern "C" fn engine_load_toml(
 ) -> u32 {
     let engine = unsafe { &mut *engine };
     let res = (|| -> Result<ValidationResult, String> {
-        let id = bytes_to_str(id_ptr, id_len)?;
-        let text = bytes_to_str(text_ptr, text_len)?;
+        let id = unsafe { bytes_to_str(id_ptr, id_len) }?;
+        let text = unsafe { bytes_to_str(text_ptr, text_len) }?;
         let pet = Pet::from_toml(id, text)?;
         let meta = meta_from_pet(&pet);
         engine.install_pet(pet);
@@ -563,7 +462,7 @@ pub extern "C" fn engine_load_toml(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_validate_toml(
+unsafe extern "C" fn engine_validate_toml(
     engine: *mut Engine,
     id_ptr: *const u8,
     id_len: usize,
@@ -573,13 +472,15 @@ pub extern "C" fn engine_validate_toml(
 ) -> u32 {
     let engine = unsafe { &mut *engine };
     let res = (|| -> Result<ValidationResult, String> {
-        let id = bytes_to_str(id_ptr, id_len)?;
+        let id = unsafe { bytes_to_str(id_ptr, id_len) }?;
         if check_id != 0 {
             validate_id(id)?;
         }
-        let text = bytes_to_str(text_ptr, text_len)?;
+        let text = unsafe { bytes_to_str(text_ptr, text_len) }?;
         let pet = Pet::from_toml(id, text)?;
-        Ok(meta_from_pet(&pet))
+        let meta = meta_from_pet(&pet);
+        engine.validated = Some((text.to_owned(), pet));
+        Ok(meta)
     })();
     match res {
         Ok(meta) => engine.set_json(&meta),
@@ -590,7 +491,7 @@ pub extern "C" fn engine_validate_toml(
 // --- Offscreen thumbnail & pose preview packing ---
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_toml(
+unsafe extern "C" fn engine_preview_toml(
     engine: *mut Engine,
     text_ptr: *const u8,
     text_len: usize,
@@ -598,40 +499,31 @@ pub extern "C" fn engine_preview_toml(
     size_px: f32,
 ) -> u32 {
     let engine = unsafe { &mut *engine };
-    let Ok(text) = bytes_to_str(text_ptr, text_len) else {
+    let Ok(text) = (unsafe { bytes_to_str(text_ptr, text_len) }) else {
         return 0;
     };
-    let Ok(pet) = Pet::from_toml("preview", text) else {
-        return 0;
-    };
-    engine.pack_preview(&pet, mode, size_px);
-    1
+    u32::from(engine.pack_preview(text, mode, size_px))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_scene_ptr(engine: *const Engine) -> *const u8 {
+unsafe extern "C" fn engine_preview_scene_ptr(engine: *const Engine) -> *const u8 {
     unsafe { bytemuck::bytes_of(&(*engine).preview_scene).as_ptr() }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_nest_scene_ptr(engine: *const Engine) -> *const u8 {
+unsafe extern "C" fn engine_preview_nest_scene_ptr(engine: *const Engine) -> *const u8 {
     unsafe { bytemuck::bytes_of(&(*engine).preview_nest_scene).as_ptr() }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_preview_has_nest(engine: *const Engine) -> u32 {
+unsafe extern "C" fn engine_preview_has_nest(engine: *const Engine) -> u32 {
     unsafe { (*engine).preview_has_nest }
 }
 
 // --- Interactive controls & simulation commands ---
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_set_options(
-    engine: *mut Engine,
-    yarn: u32,
-    swipe_to_nest: u32,
-    sound: u32,
-) {
+unsafe extern "C" fn engine_set_options(engine: *mut Engine, yarn: u32, swipe_to_nest: u32, sound: u32) {
     let engine = unsafe { &mut *engine };
     engine.yarn_enabled = yarn != 0;
     engine.swipe_to_nest = swipe_to_nest != 0;
@@ -639,7 +531,7 @@ pub extern "C" fn engine_set_options(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_set_nest_pos(engine: *mut Engine, x: f32, y: f32) {
+unsafe extern "C" fn engine_set_nest_pos(engine: *mut Engine, x: f32, y: f32) {
     let engine = unsafe { &mut *engine };
     engine.nest_screen = vec2(x, y);
     if engine.cat.is_resting_in_nest() {
@@ -648,26 +540,26 @@ pub extern "C" fn engine_set_nest_pos(engine: *mut Engine, x: f32, y: f32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_go_to_nest(engine: *mut Engine, x: f32, y: f32) {
+unsafe extern "C" fn engine_go_to_nest(engine: *mut Engine, x: f32, y: f32) {
     let engine = unsafe { &mut *engine };
     engine.nest_screen = vec2(x, y);
     engine.cat.go_to_nest(engine.nest_screen / engine.unit);
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_wake_from_nest(engine: *mut Engine) {
+unsafe extern "C" fn engine_wake_from_nest(engine: *mut Engine) {
     let engine = unsafe { &mut *engine };
     engine.cat.wake_from_nest();
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_set_loading(engine: *mut Engine, loading: u32) {
+unsafe extern "C" fn engine_set_loading(engine: *mut Engine, loading: u32) {
     let engine = unsafe { &mut *engine };
     engine.loading = loading != 0;
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_trigger_volume(engine: *mut Engine, change: u32, level: f32) {
+unsafe extern "C" fn engine_trigger_volume(engine: *mut Engine, change: u32, level: f32) {
     let engine = unsafe { &mut *engine };
     let kind = match change {
         0 => Change::Up,
@@ -681,13 +573,13 @@ pub extern "C" fn engine_trigger_volume(engine: *mut Engine, change: u32, level:
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_trigger_shake(engine: *mut Engine, hard: u32) {
+unsafe extern "C" fn engine_trigger_shake(engine: *mut Engine, hard: u32) {
     let engine = unsafe { &mut *engine };
     engine.pending_shake = Some(if hard != 0 { Shake::Hard } else { Shake::Gentle });
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_trigger_posture(engine: *mut Engine, posture: u32) {
+unsafe extern "C" fn engine_trigger_posture(engine: *mut Engine, posture: u32) {
     let engine = unsafe { &mut *engine };
     if engine.cat.is_resting_in_nest() {
         engine.cat.wake_from_nest();
@@ -702,7 +594,7 @@ pub extern "C" fn engine_trigger_posture(engine: *mut Engine, posture: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_perform_action(engine: *mut Engine, index: u32) {
+unsafe extern "C" fn engine_perform_action(engine: *mut Engine, index: u32) {
     let engine = unsafe { &mut *engine };
     if (index as usize) < engine.pet.manner.actions.len() {
         if engine.cat.is_resting_in_nest() {
@@ -713,7 +605,16 @@ pub extern "C" fn engine_perform_action(engine: *mut Engine, index: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn engine_reset_pos(engine: *mut Engine, x: f32, y: f32) {
+unsafe extern "C" fn engine_toss_yarn(engine: *mut Engine, x: f32, y: f32, vx: f32, vy: f32) {
+    let engine = unsafe { &mut *engine };
+    engine.yarn_enabled = true;
+    engine.cat.yarn_enabled = true;
+    let from = if x >= 0.0 && y >= 0.0 { Some(vec2(x, y) / engine.unit) } else { None };
+    engine.cat.toss_yarn(from, vec2(vx, vy) / engine.unit);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn engine_reset_pos(engine: *mut Engine, x: f32, y: f32) {
     let engine = unsafe { &mut *engine };
     let manner = engine.pet.manner.clone();
     engine.cat = Cat::new(vec2(x, y) / engine.unit);
@@ -726,7 +627,7 @@ pub extern "C" fn engine_reset_pos(engine: *mut Engine, x: f32, y: f32) {
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn engine_tick(
+unsafe extern "C" fn engine_tick(
     engine: *mut Engine,
     dt: f32,
     now_sec: f64,
@@ -762,39 +663,27 @@ pub extern "C" fn engine_tick(
         engine.shakes.detect(DVec2::new(f64::from(ptr_x), f64::from(ptr_y)), now_sec, engine.swipe_to_nest)
     };
 
-    if detected_shake == Some(Shake::Nest) {
-        if engine.cat.is_resting_in_nest() {
-            engine.cat.wake_from_nest();
-        } else {
-            engine.cat.go_to_nest(engine.nest_screen / engine.unit);
-        }
+    match engine.cat.nest_request(None, detected_shake) {
+        Some(true) => engine.cat.go_to_nest(engine.nest_screen / engine.unit),
+        Some(false) => engine.cat.wake_from_nest(),
+        None => {}
     }
 
-    let shake = engine
-        .pending_shake
-        .take()
-        .or_else(|| detected_shake.filter(|&s| s != Shake::Nest));
+    let shake = engine.pending_shake.take().or_else(|| detected_shake.filter(|&s| s != Shake::Nest));
     let volume = engine.pending_volume.take();
 
-    let input = Input {
-        pointer: vec2(ptr_x, ptr_y) / engine.unit,
-        buttons,
-        scroll,
-        loading: engine.loading,
-        volume,
-        shake,
-    };
+    let input =
+        Input { pointer: vec2(ptr_x, ptr_y) / engine.unit, buttons, scroll, loading: engine.loading, volume, shake };
 
     engine.cat.yarn_enabled = engine.yarn_enabled;
+    let max_x = (view_w / engine.unit - 16.0).max(80.0);
+    let max_y = (view_h / engine.unit - 16.0).max(80.0);
+    engine.cat.set_bounds(vec2(16.0, 16.0), vec2(max_x, max_y));
     engine.cat.update(dt, input);
 
     let (sound_cue, sound_stop) = engine.sounds.step(&engine.cat, dt, volume.is_some(), engine.sound_enabled);
 
-    let nest_goal = f32::from(engine.cat.is_resting_in_nest());
-    engine.nest_open = nest_goal + (engine.nest_open - nest_goal) * (-11.0 * dt).exp();
-    if (engine.nest_open - nest_goal).abs() < 0.005 {
-        engine.nest_open = nest_goal;
-    }
+    engine.nest_open = engine.cat.advance_nest_open(engine.nest_open, dt);
 
     let width_px = (view_w * dpr).max(1.0);
     let height_px = (view_h * dpr).max(1.0);
@@ -802,14 +691,22 @@ pub extern "C" fn engine_tick(
 
     let draw_nest = engine.nest_open > 0.005;
     if draw_nest {
-        let pop = engine.nest_open * (1.0 + 0.10 * (engine.nest_open * PI).sin());
-        let bed = engine.pet.nest_figure(pop);
+        let bed = engine.pet.nest_figure(engine.nest_open);
         engine.nest_scene = pack_scene(&bed, engine.nest_screen * dpr, render_unit, width_px, height_px);
     }
 
     let figure = engine.pet.figure(&engine.cat);
     let cat_css = engine.cat.screen() * engine.unit;
     engine.pet_scene = pack_scene(&figure, cat_css * dpr, render_unit, width_px, height_px);
+
+    let draw_toy = if let Some(yarn) = engine.cat.yarn.filter(|y| y.opacity > 0.01) {
+        let toy_fig = engine.pet.toy_figure(yarn);
+        let toy_css = yarn.pos * engine.unit;
+        engine.toy_scene = pack_scene(&toy_fig, toy_css * dpr, render_unit, width_px, height_px);
+        if yarn.pos.y < engine.cat.screen().y { 2 } else { 1 }
+    } else {
+        0
+    };
 
     let draw_dot = replace_cursor != 0 && !engine.cat.is_resting_in_nest();
     if draw_dot {
@@ -854,6 +751,47 @@ pub extern "C" fn engine_tick(
         is_settled_in_nest: u32::from(engine.cat.is_settled_in_nest()),
         activity,
         posture,
-        pad: 0,
+        draw_toy,
     };
+}
+
+#[test]
+fn previews_reuse_only_exact_validated_text() {
+    let mut engine = Engine::new();
+    let text = include_str!("../../pets/orange/pet.toml");
+    let id = "draft";
+    // Both strings live across the call and are independent of the engine.
+    unsafe { engine_validate_toml(&mut engine, id.as_ptr(), id.len(), text.as_ptr(), text.len(), 1) };
+    assert!(engine.validated.is_some());
+    assert!(engine.pack_preview(text, 3, 240.0));
+    let original = engine.preview_scene;
+    let edited = text.replace("#EE8E35", "#653BAB");
+    assert!(engine.pack_preview(&edited, 3, 240.0));
+    assert!(bytemuck::bytes_of(&original) != bytemuck::bytes_of(&engine.preview_scene));
+    assert!(!engine.pack_preview("format =", 3, 240.0));
+    assert!(engine.pack_preview(text, 3, 240.0));
+    assert!(bytemuck::bytes_of(&original) == bytemuck::bytes_of(&engine.preview_scene));
+    let reserved = "orange";
+    unsafe { engine_validate_toml(&mut engine, reserved.as_ptr(), reserved.len(), text.as_ptr(), text.len(), 1) };
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&engine.last_json).unwrap()["ok"], false);
+}
+
+#[test]
+fn frame_words_match_the_browser_data_view() {
+    use std::mem::offset_of;
+    let offsets = [
+        offset_of!(FrameState, cat_x),
+        offset_of!(FrameState, cat_y),
+        offset_of!(FrameState, nest_open),
+        offset_of!(FrameState, draw_nest),
+        offset_of!(FrameState, draw_dot),
+        offset_of!(FrameState, sound_cue),
+        offset_of!(FrameState, sound_stop),
+        offset_of!(FrameState, is_resting),
+        offset_of!(FrameState, is_settled_in_nest),
+        offset_of!(FrameState, activity),
+        offset_of!(FrameState, posture),
+        offset_of!(FrameState, draw_toy),
+    ];
+    assert_eq!(offsets, std::array::from_fn(|i| i * 4));
 }

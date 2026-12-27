@@ -46,7 +46,6 @@ struct Scene {
 
 const PRIM_CAPSULE: u32 = 0u;
 const PRIM_ELLIP: u32 = 1u;
-const PRIM_TRI: u32 = 2u;
 
 const DISC = 1.0;
 const STAR = 2.0;

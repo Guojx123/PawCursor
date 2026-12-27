@@ -1808,7 +1808,13 @@ impl Pet {
 
     /// The pet's corner nest, scaled by `open` (`0..1`) as it appears or disappears.
     pub fn nest_figure(&self, open: f32) -> Figure {
-        Figure::nest(&self.nest, open)
+        let pop = open * (1.0 + 0.10 * (open * std::f32::consts::PI).sin());
+        Figure::nest(&self.nest, pop)
+    }
+
+    /// The pet's standalone interactive toy (e.g. yarn ball) at local ground origin `(0, 0)`.
+    pub fn toy_figure(&self, yarn: crate::cat::Yarn) -> Figure {
+        Figure::toy_only(yarn, &self.manner.feedback)
     }
 }
 

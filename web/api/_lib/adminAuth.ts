@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import crypto from 'node:crypto';
 
-export const ADMIN_COOKIE_NAME = 'pawcursor_admin';
+const ADMIN_COOKIE_NAME = 'pawcursor_admin';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export function getAdminSecret(): string | null {
@@ -27,7 +27,7 @@ function signExpiry(expiresAt: number, secret: string): string {
   return crypto.createHmac('sha256', secret).update(`pawcursor-admin-v1:${expiresAt}`).digest('hex');
 }
 
-export function createSessionToken(secret: string): { token: string; maxAgeSeconds: number } {
+function createSessionToken(secret: string): { token: string; maxAgeSeconds: number } {
   const expiresAt = Date.now() + SESSION_TTL_MS;
   const sig = signExpiry(expiresAt, secret);
   return {

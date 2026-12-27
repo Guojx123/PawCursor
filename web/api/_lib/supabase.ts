@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { toOfficialStatsRowId } from './officialPets.js';
 
 let cached: SupabaseClient | null | undefined;
 
@@ -41,6 +42,31 @@ export interface DbPetRow {
   downloads: number;
   likes: number;
   created_at: string;
+}
+
+export async function ensureOfficialStatsRow(supabase: SupabaseClient, petId: string): Promise<string> {
+  const rowId = toOfficialStatsRowId(petId);
+  const { error } = await supabase.from('marketplace_pets').upsert(
+    {
+      id: rowId,
+      slug: petId,
+      name: petId,
+      author: '__official_stats__',
+      description: '',
+      kind: 'rig',
+      voice: 'MEOW!',
+      nest_style: 'cushion',
+      gait: 'step',
+      actions_count: 0,
+      downloads: 0,
+      likes: 0,
+    },
+    { onConflict: 'id', ignoreDuplicates: true },
+  );
+  if (error) {
+    throw new Error(error.message);
+  }
+  return rowId;
 }
 
 export function rowToApiPet(row: DbPetRow) {

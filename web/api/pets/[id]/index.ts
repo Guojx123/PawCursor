@@ -1,25 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { isAdminAuthenticated, isAdminConfigured } from '../../_lib/adminAuth.js';
+import { isOfficialStatsRowId } from '../../_lib/officialPets.js';
 import { getSupabase, isCloudConfigured, rowToApiPet, type DbPetRow } from '../../_lib/supabase.js';
-
-const MAX_TOML_BYTES = 256 * 1024;
-const MAX_PREVIEW_BYTES = 512 * 1024;
-const ALLOWED_NESTS = new Set(['cushion', 'box', 'basket', 'grass', 'cloud', 'pad']);
-const ALLOWED_GAITS = new Set(['step', 'hop', 'float', 'glide']);
-
-function decodeBase64Data(raw: string): Buffer {
-  const idx = raw.indexOf(',');
-  return Buffer.from(idx >= 0 ? raw.slice(idx + 1) : raw, 'base64');
-}
-
-function isPngOrWebp(buf: Buffer): 'image/png' | 'image/webp' | null {
-  if (buf.length < 12) return null;
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
-  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
-    return 'image/webp';
-  }
-  return null;
-}
+import {
+  ALLOWED_GAITS, ALLOWED_NESTS, MAX_PREVIEW_BYTES, MAX_TOML_BYTES,
+  decodeBase64Data, isPngOrWebp, tomlUploadError,
+} from '../../_lib/petInput.js';
 
 function extractPetAssetPath(url: string | null): string | null {
   if (!url) return null;
@@ -58,6 +44,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
   if (!id) {
     return res.status(400).json({ error: 'Missing pet id.' });
+  }
+  if (isOfficialStatsRowId(id)) {
+    return res.status(403).json({ error: 'Official pet stats rows cannot be modified directly.' });
   }
 
   const { data: existingRow, error: fetchErr } = await supabase
@@ -137,12 +126,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   if (existing.kind === 'rig' && body.tomlText !== undefined) {
     const rawToml = String(body.tomlText || '');
-    if (!rawToml || Buffer.byteLength(rawToml, 'utf8') > MAX_TOML_BYTES) {
-      return res.status(400).json({ error: 'pet.toml is missing or exceeds 256 KB.' });
-    }
-    if (!rawToml.includes('format') || !rawToml.includes('[colors]')) {
-      return res.status(400).json({ error: 'pet.toml must include format = 1 and [colors].' });
-    }
+    const error = tomlUploadError(rawToml);
+    if (error) return res.status(400).json({ error });
     updates.toml_text = rawToml;
   }
 

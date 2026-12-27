@@ -3,7 +3,7 @@
 
 export const SCENE_BYTE_LENGTH = 15936;
 
-export const FIGURE_VERTEX_SHADER = `#version 300 es
+const SCENE_HEADER = `#version 300 es
 precision highp float;
 precision highp int;
 
@@ -35,7 +35,9 @@ layout(std140) uniform SceneBlock {
   vec4 group_crease[12];
   Prim prims[80];
   Stroke strokes[176];
-} scene;
+} scene;`;
+
+export const FIGURE_VERTEX_SHADER = `${SCENE_HEADER}
 
 void main() {
   bool hi_x = gl_VertexID == 1 || gl_VertexID == 3 || gl_VertexID == 4;
@@ -50,39 +52,7 @@ void main() {
 }
 `;
 
-export const FIGURE_FRAGMENT_SHADER = `#version 300 es
-precision highp float;
-precision highp int;
-
-struct Prim {
-  vec4 a;
-  vec4 b;
-  vec4 c;
-};
-
-struct Stroke {
-  vec4 a;
-  vec4 b;
-  vec4 color;
-  vec4 more;
-};
-
-layout(std140) uniform SceneBlock {
-  vec4 view;
-  vec4 place;
-  vec4 shadow;
-  vec4 fur;
-  vec4 line;
-  vec4 ears;
-  vec4 bounds;
-  vec4 screen;
-  vec4 tints[16];
-  vec4 pads[4];
-  vec4 group_blend[12];
-  vec4 group_crease[12];
-  Prim prims[80];
-  Stroke strokes[176];
-} scene;
+export const FIGURE_FRAGMENT_SHADER = `${SCENE_HEADER}
 
 uniform float u_height;    // render target pixel height for top-down coordinate parity with WGSL
 
@@ -90,16 +60,12 @@ out vec4 fragColor;
 
 const uint PRIM_CAPSULE = 0u;
 const uint PRIM_ELLIP = 1u;
-const uint PRIM_TRI = 2u;
 
 const float DISC = 1.0;
 const float STAR = 2.0;
 const float RING = 3.0;
 const float LEAF = 4.0;
 
-const uint MAX_GROUPS = 12u;
-const uint PART_BODY = 0u;
-const uint PART_SKULL = 1u;
 
 const uint GRP_ACTIVE = 1u;
 const uint GRP_HEAD_ATTACHED = 2u;

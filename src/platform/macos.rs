@@ -7,16 +7,19 @@ use objc2_app_kit::{
     NSApplicationActivationPolicy, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard,
     NSPasteboardTypeString, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
 };
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect};
 use objc2_core_graphics::{
-    CGDisplayHideCursor, CGDisplayShowCursor, CGError, CGEvent, CGEventSource, CGEventSourceStateID, CGEventType,
-    CGMainDisplayID, CGMouseButton, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
-    CGWindowListOption, kCGNullWindowID, kCGPopUpMenuWindowLevel, kCGWindowAlpha, kCGWindowBounds,
-    kCGWindowIsOnscreen, kCGWindowLayer,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayHideCursor, CGDisplayShowCursor, CGError, CGEvent, CGEventSource,
+    CGEventSourceStateID, CGEventType, CGGetDisplaysWithPoint, CGMainDisplayID, CGMouseButton,
+    CGRectMakeWithDictionaryRepresentation, CGWindowID, CGWindowListCopyWindowInfo, CGWindowListOption,
+    kCGMainMenuWindowLevel, kCGNullWindowID, kCGPopUpMenuWindowLevel, kCGWindowAlpha, kCGWindowBounds,
+    kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowOwnerPID,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSPoint, NSString};
 use std::{
+    env,
     ffi::c_void,
+    fs, io,
     path::PathBuf,
     process::Command,
     ptr::{self, NonNull},
@@ -52,6 +55,91 @@ pub fn attach_console() {}
 pub fn open_folder(folder: PathBuf) {
     // `open` is done in a moment, but not in the middle of a frame.
     thread::spawn(move || Command::new("open").arg(folder).status());
+}
+
+pub fn open_url(url: &str) {
+    let url = url.to_string();
+    thread::spawn(move || Command::new("open").arg(url).status());
+}
+
+const AUTOSTART_LABEL: &str = "local.pawcursor";
+
+fn autostart_plist_path() -> Option<PathBuf> {
+    Some(PathBuf::from(env::var_os("HOME")?).join("Library/LaunchAgents").join(format!("{AUTOSTART_LABEL}.plist")))
+}
+
+fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn render_launch_agent_plist(exe: &str) -> String {
+    let escaped = xml_escape(exe);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{AUTOSTART_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{escaped}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+pub fn autostart_enabled() -> bool {
+    autostart_plist_path().is_some_and(|path| path.is_file())
+}
+
+pub fn set_autostart(enabled: bool) -> io::Result<()> {
+    let path = autostart_plist_path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME not set"))?;
+    if !enabled {
+        return match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        };
+    }
+    let exe = env::current_exe()?;
+    let exe_str = exe.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 executable path"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, render_launch_agent_plist(exe_str))
+}
+
+/// Keeps the LaunchAgent path up to date if the user moved the app (e.g. into `/Applications`).
+pub fn sync_autostart() {
+    let Some(path) = autostart_plist_path().filter(|p| p.is_file()) else { return };
+    let Ok(exe) = env::current_exe() else { return };
+    let Some(exe_str) = exe.to_str() else { return };
+    // Never overwrite a valid LaunchAgent with a temporary DMG mount path.
+    if exe_str.starts_with("/Volumes/") {
+        return;
+    }
+    let desired = render_launch_agent_plist(exe_str);
+    if fs::read_to_string(&path).ok().as_deref() != Some(desired.as_str()) {
+        let _ = fs::write(path, desired);
+    }
 }
 
 /// Puts `text` on the clipboard.
@@ -135,15 +223,158 @@ fn is_popup_menu_bounds(x: f64, y: f64, width: f64, height: f64, at: DVec2) -> b
     at.x >= x && at.x <= x + width && at.y >= y && at.y <= y + height
 }
 
-/// Whether `at` (in global desktop points) currently hovers an on-screen popup menu
-/// (right-click context menu, submenu, or menu bar / tray dropdown).
+fn cg_to_cocoa(at: DVec2, primary_height: f64) -> NSPoint {
+    NSPoint::new(at.x, primary_height - at.y)
+}
+
+fn is_popup_menu_dict(dict: &CFDictionary, at: DVec2) -> bool {
+    let layer = unsafe {
+        let ptr = dict.value(ptr::from_ref(kCGWindowLayer).cast());
+        (!ptr.is_null()).then(|| &*ptr.cast::<CFNumber>()).and_then(CFNumber::as_i32)
+    };
+    let Some(layer) = layer else { return false };
+    if !is_popup_menu_layer(layer) {
+        return false;
+    }
+
+    let onscreen = unsafe {
+        let ptr = dict.value(ptr::from_ref(kCGWindowIsOnscreen).cast());
+        ptr.is_null() || (&*ptr.cast::<CFBoolean>()).as_bool()
+    };
+    if !onscreen {
+        return false;
+    }
+
+    let alpha = unsafe {
+        let ptr = dict.value(ptr::from_ref(kCGWindowAlpha).cast());
+        if ptr.is_null() { 1.0 } else { (&*ptr.cast::<CFNumber>()).as_f64().unwrap_or(1.0) }
+    };
+    if alpha <= 0.01 {
+        return false;
+    }
+
+    let bounds = unsafe {
+        let ptr = dict.value(ptr::from_ref(kCGWindowBounds).cast());
+        if ptr.is_null() {
+            None
+        } else {
+            let mut rect = CGRect::default();
+            let bounds_dict: &CFDictionary = &*ptr.cast();
+            CGRectMakeWithDictionaryRepresentation(Some(bounds_dict), &mut rect).then_some(rect)
+        }
+    };
+    bounds.is_some_and(|rect| is_popup_menu_bounds(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, at))
+}
+
+/// Whether `at` (in global desktop points) currently hovers the interactive area
+/// of an on-screen popup menu (right-click context menu, submenu, or tray dropdown).
+///
+/// Uses WindowServer's real click hit-testing (`NSWindow::windowNumberAtPoint`) so
+/// transparent drop-shadow padding around menus does not trigger false positives.
 pub fn over_menu(at: DVec2) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let primary_height = CGDisplayBounds(CGMainDisplayID()).size.height;
+    if primary_height <= 0.0 {
+        return false;
+    }
+    let hit = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(cg_to_cocoa(at, primary_height), 0, mtm);
+    if hit <= 0 {
+        return false;
+    }
+    let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, hit as CGWindowID) else {
+        return false;
+    };
+    if list.count() == 0 {
+        return false;
+    }
+    // SAFETY: `CGWindowListCopyWindowInfo` returns a CFArray of CFDictionary entries.
+    let dict_ptr = unsafe { list.value_at_index(0) };
+    if dict_ptr.is_null() {
+        return false;
+    }
+    // SAFETY: Element 0 is a valid CFDictionary for the lifetime of `list`.
+    let dict: &CFDictionary = unsafe { &*dict_ptr.cast() };
+    is_popup_menu_dict(dict, at)
+}
+
+fn is_fullscreen_candidate_layer(layer: i32) -> bool {
+    // Normal app windows / macOS fullscreen spaces / borderless games live at layer 0;
+    // exclusive/shielding fullscreen overlays sit above the menu bar (24) and below our cat (2001).
+    // Explicitly excludes desktop/wallpaper (< 0), Dock (20), and Menubar (24) regardless of OS locale.
+    layer == 0 || (layer > kCGMainMenuWindowLevel && layer < LEVEL as i32)
+}
+
+fn covers_display(rect: CGRect, display: CGRect) -> bool {
+    const EPS: f64 = 2.0;
+    rect.size.width >= display.size.width - EPS
+        && rect.size.height >= display.size.height - EPS
+        && rect.origin.x <= display.origin.x + EPS
+        && rect.origin.y <= display.origin.y + EPS
+        && rect.origin.x + rect.size.width >= display.origin.x + display.size.width - EPS
+        && rect.origin.y + rect.size.height >= display.origin.y + display.size.height - EPS
+}
+
+/// On notched MacBooks, native fullscreen spaces sit below the camera housing (~32..44pt)
+/// while hiding the menu bar.
+fn covers_below_notch(rect: CGRect, display: CGRect) -> bool {
+    const EPS: f64 = 2.0;
+    const MAX_NOTCH: f64 = 46.0;
+    rect.origin.x <= display.origin.x + EPS
+        && rect.origin.x + rect.size.width >= display.origin.x + display.size.width - EPS
+        && rect.origin.y >= display.origin.y - EPS
+        && rect.origin.y <= display.origin.y + MAX_NOTCH
+        && rect.origin.y + rect.size.height >= display.origin.y + display.size.height - EPS
+}
+
+fn is_menubar_on_display(rect: CGRect, display: CGRect) -> bool {
+    rect.size.width >= display.size.width * 0.5
+        && rect.size.height > 0.0
+        && rect.size.height <= 64.0
+        && rect.origin.x < display.origin.x + display.size.width
+        && rect.origin.x + rect.size.width > display.origin.x
+        && rect.origin.y >= display.origin.y - 2.0
+        && rect.origin.y <= display.origin.y + 4.0
+}
+
+fn display_at(at: DVec2) -> CGDirectDisplayID {
+    let mut display: CGDirectDisplayID = 0;
+    let mut count: u32 = 0;
+    let err = unsafe { CGGetDisplaysWithPoint(CGPoint { x: at.x, y: at.y }, 1, &mut display, &mut count) };
+    if err == CGError::Success && count > 0 { display } else { CGMainDisplayID() }
+}
+
+/// PIDs of normal foreground-capable user apps (excludes Dock, Window Server, Wallpaper,
+/// Control Center, Spotlight, etc. independently of system language).
+fn regular_app_pids(own_pid: i32) -> Vec<i32> {
+    NSWorkspace::sharedWorkspace()
+        .runningApplications()
+        .iter()
+        .filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+        .map(|app| app.processIdentifier())
+        .filter(|&pid| pid != own_pid)
+        .collect()
+}
+
+/// Whether the display under `at` is currently occupied by a fullscreen movie, game,
+/// or native macOS fullscreen space.
+pub fn is_fullscreen(at: DVec2) -> bool {
+    let display = display_at(at);
+    let display_bounds = CGDisplayBounds(display);
+    if display_bounds.size.width <= 0.0 || display_bounds.size.height <= 0.0 {
+        return false;
+    }
     let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
     let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else {
         return false;
     };
-    let count = list.count();
-    for i in 0..count {
+    let own_pid = std::process::id() as i32;
+    let regular_pids = regular_app_pids(own_pid);
+    let mut has_menubar = false;
+    let mut has_below_notch_cover = false;
+
+    for i in 0..list.count() {
         // SAFETY: `CGWindowListCopyWindowInfo` returns a CFArray of CFDictionary entries.
         let dict_ptr = unsafe { list.value_at_index(i) };
         if dict_ptr.is_null() {
@@ -151,15 +382,6 @@ pub fn over_menu(at: DVec2) -> bool {
         }
         // SAFETY: Each element is a valid CFDictionary for the lifetime of `list`.
         let dict: &CFDictionary = unsafe { &*dict_ptr.cast() };
-
-        let layer = unsafe {
-            let ptr = dict.value(ptr::from_ref(kCGWindowLayer).cast());
-            (!ptr.is_null()).then(|| &*ptr.cast::<CFNumber>()).and_then(CFNumber::as_i32)
-        };
-        let Some(layer) = layer else { continue };
-        if !is_popup_menu_layer(layer) {
-            continue;
-        }
 
         let onscreen = unsafe {
             let ptr = dict.value(ptr::from_ref(kCGWindowIsOnscreen).cast());
@@ -177,6 +399,12 @@ pub fn over_menu(at: DVec2) -> bool {
             continue;
         }
 
+        let layer = unsafe {
+            let ptr = dict.value(ptr::from_ref(kCGWindowLayer).cast());
+            (!ptr.is_null()).then(|| &*ptr.cast::<CFNumber>()).and_then(CFNumber::as_i32)
+        };
+        let Some(layer) = layer else { continue };
+
         let bounds = unsafe {
             let ptr = dict.value(ptr::from_ref(kCGWindowBounds).cast());
             if ptr.is_null() {
@@ -187,13 +415,34 @@ pub fn over_menu(at: DVec2) -> bool {
                 CGRectMakeWithDictionaryRepresentation(Some(bounds_dict), &mut rect).then_some(rect)
             }
         };
-        if let Some(rect) = bounds
-            && is_popup_menu_bounds(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, at)
-        {
+        let Some(rect) = bounds else { continue };
+
+        if layer == kCGMainMenuWindowLevel && is_menubar_on_display(rect, display_bounds) {
+            has_menubar = true;
+            continue;
+        }
+
+        if !is_fullscreen_candidate_layer(layer) {
+            continue;
+        }
+
+        let pid = unsafe {
+            let ptr = dict.value(ptr::from_ref(kCGWindowOwnerPID).cast());
+            (!ptr.is_null()).then(|| &*ptr.cast::<CFNumber>()).and_then(CFNumber::as_i32)
+        };
+        if !pid.is_some_and(|pid| regular_pids.contains(&pid)) {
+            continue;
+        }
+
+        if covers_display(rect, display_bounds) {
             return true;
         }
+        if covers_below_notch(rect, display_bounds) {
+            has_below_notch_cover = true;
+        }
     }
-    false
+
+    has_below_notch_cover && !has_menubar
 }
 
 #[repr(C)]
@@ -629,6 +878,8 @@ fn popup_menu_layer_and_bounds_match_context_menus() {
     // Tiny helpers and fullscreen overlays are ignored.
     assert!(!is_popup_menu_bounds(100.0, 200.0, 12.0, 12.0, dvec2(105.0, 205.0)));
     assert!(!is_popup_menu_bounds(0.0, 0.0, 1440.0, 900.0, dvec2(500.0, 400.0)));
+    let cocoa = cg_to_cocoa(dvec2(320.0, 240.0), 1440.0);
+    assert_eq!((cocoa.x, cocoa.y), (320.0, 1200.0));
 
     // Exercise the live CoreGraphics window list query safely against an off-screen point,
     // and verify that `kCGWindowLayer` / `kCGWindowBounds` actually decode from system windows.
@@ -664,4 +915,36 @@ fn popup_menu_layer_and_bounds_match_context_menus() {
         }
         assert!(decoded > 0, "expected to decode at least one CoreGraphics window entry");
     }
+}
+
+#[test]
+fn launch_agent_plist_escapes_xml_and_sets_interactive_run_at_load() {
+    let plist = render_launch_agent_plist("/Applications/Paw & <Cursor>.app/Contents/MacOS/cat-cursor");
+    assert!(plist.contains("<string>local.pawcursor</string>"));
+    assert!(plist.contains("<string>/Applications/Paw &amp; &lt;Cursor&gt;.app/Contents/MacOS/cat-cursor</string>"));
+    assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
+    assert!(plist.contains("<key>ProcessType</key>\n  <string>Interactive</string>"));
+}
+
+#[test]
+fn fullscreen_rect_checks_distinguish_fullscreen_from_maximized_windows() {
+    use objc2_core_foundation::CGSize;
+    let display = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 1512.0, height: 982.0 } };
+    let full = display;
+    let below_notch = CGRect { origin: CGPoint { x: 0.0, y: 38.0 }, size: CGSize { width: 1512.0, height: 944.0 } };
+    let normal = CGRect { origin: CGPoint { x: 0.0, y: 38.0 }, size: CGSize { width: 1512.0, height: 870.0 } };
+    let menubar = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 1512.0, height: 37.0 } };
+
+    assert!(covers_display(full, display));
+    assert!(!covers_display(below_notch, display));
+    assert!(covers_below_notch(below_notch, display));
+    assert!(!covers_below_notch(normal, display));
+    assert!(is_menubar_on_display(menubar, display));
+    assert!(is_fullscreen_candidate_layer(0));
+    assert!(is_fullscreen_candidate_layer(1000));
+    // Dock (20), Menubar (24), Desktop (< 0), and our own overlay (2001) are never fullscreen apps.
+    assert!(!is_fullscreen_candidate_layer(20));
+    assert!(!is_fullscreen_candidate_layer(24));
+    assert!(!is_fullscreen_candidate_layer(-1));
+    assert!(!is_fullscreen_candidate_layer(LEVEL as i32));
 }

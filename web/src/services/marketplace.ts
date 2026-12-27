@@ -1,5 +1,6 @@
+import { sanitizeSlug } from '../../shared/pet';
 import { SEED_PETS } from '../data/seedPets';
-import { buildPetZip, sanitizeSlug, triggerBlobDownload } from '../engine/petPacker';
+import { buildPetZip, triggerBlobDownload } from '../engine/petPacker';
 import type { MarketplacePet, PetKind } from '../types/pet';
 
 const LOCAL_PETS_KEY = 'cat-cursor.local-pets.v1';
@@ -24,7 +25,7 @@ function writeLocalPets(pets: MarketplacePet[]) {
   try {
     localStorage.setItem(LOCAL_PETS_KEY, JSON.stringify(pets));
   } catch {
-    // Ignore storage quota overflow for large local spritesheets
+    // Ignore storage quota overflow for large local pets
   }
 }
 
@@ -63,7 +64,7 @@ function saveLikedIds(ids: Set<string>) {
   }
 }
 
-export interface MarketplaceLoadResult {
+interface MarketplaceLoadResult {
   pets: MarketplacePet[];
   cloudEnabled: boolean;
 }
@@ -71,14 +72,22 @@ export interface MarketplaceLoadResult {
 export async function fetchMarketplacePets(): Promise<MarketplaceLoadResult> {
   let cloudEnabled = false;
   let cloudPets: MarketplacePet[] = [];
+  let officialStats: Record<string, { likes: number; downloads: number }> = {};
 
   try {
     const res = await fetch('/api/pets?limit=100');
     if (res.ok) {
-      const data = (await res.json()) as { cloud?: boolean; pets?: MarketplacePet[] };
+      const data = (await res.json()) as {
+        cloud?: boolean;
+        pets?: MarketplacePet[];
+        officialStats?: Record<string, { likes: number; downloads: number }>;
+      };
       cloudEnabled = Boolean(data.cloud);
       if (Array.isArray(data.pets)) {
         cloudPets = data.pets;
+      }
+      if (data.officialStats && typeof data.officialStats === 'object') {
+        officialStats = data.officialStats;
       }
     }
   } catch {
@@ -91,20 +100,33 @@ export async function fetchMarketplacePets(): Promise<MarketplaceLoadResult> {
 
   for (const pet of [...cloudPets, ...localPets, ...SEED_PETS]) {
     if (!byId.has(pet.id)) {
-      const likeDelta = counters.likes[pet.id] || 0;
-      const dlDelta = counters.downloads[pet.id] || 0;
-      byId.set(pet.id, {
-        ...pet,
-        likes: Math.max(0, pet.likes + (pet.official || !cloudEnabled ? likeDelta : 0)),
-        downloads: pet.downloads + (pet.official || !cloudEnabled ? dlDelta : 0),
-      });
+      if (cloudEnabled) {
+        if (pet.official) {
+          const stats = officialStats[pet.id];
+          byId.set(pet.id, {
+            ...pet,
+            likes: Math.max(0, stats?.likes ?? 0),
+            downloads: Math.max(0, stats?.downloads ?? 0),
+          });
+        } else {
+          byId.set(pet.id, pet);
+        }
+      } else {
+        const likeDelta = counters.likes[pet.id] || 0;
+        const dlDelta = counters.downloads[pet.id] || 0;
+        byId.set(pet.id, {
+          ...pet,
+          likes: Math.max(0, pet.likes + likeDelta),
+          downloads: Math.max(0, pet.downloads + dlDelta),
+        });
+      }
     }
   }
 
   return { pets: Array.from(byId.values()), cloudEnabled };
 }
 
-export interface PublishPetPayload {
+interface PublishPetPayload {
   slug: string;
   name: string;
   author: string;
@@ -187,7 +209,7 @@ export async function togglePetLike(
   else likedIds.add(pet.id);
   saveLikedIds(likedIds);
 
-  if (cloudEnabled && !pet.official) {
+  if (cloudEnabled) {
     try {
       const res = await fetch(`/api/pets/${encodeURIComponent(pet.id)}/like`, {
         method: 'POST',
@@ -217,7 +239,7 @@ export async function downloadPetPack(pet: MarketplacePet, cloudEnabled: boolean
   const slug = sanitizeSlug(pet.slug || pet.id);
   triggerBlobDownload(blob, `${slug}-pawcursor-pet.zip`);
 
-  if (cloudEnabled && !pet.official) {
+  if (cloudEnabled) {
     try {
       const res = await fetch(`/api/pets/${encodeURIComponent(pet.id)}/download`, { method: 'POST' });
       if (res.ok) {
@@ -243,7 +265,7 @@ export class AdminAuthError extends Error {
   }
 }
 
-export interface AdminSessionStatus {
+interface AdminSessionStatus {
   configured: boolean;
   authenticated: boolean;
   apiAvailable: boolean;
