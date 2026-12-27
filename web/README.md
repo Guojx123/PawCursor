@@ -43,6 +43,6 @@ the JS and WASM from the same build. Retain previously deployed assets
    - `SUPABASE_URL`
    - `SUPABASE_SERVICE_ROLE_KEY`
    - `ADMIN_SECRET` *(recommended)* — server-only admin password to unlock editing/deleting community pets in the marketplace (visit `/?admin=1` or click the shield icon in the footer)
-   - `VITE_DOWNLOAD_PROXY_PREFIX` *(optional)* — override the default China GitHub Release download mirror prefix (defaults to `https://ghfast.top/`)
-   - `VITE_DOWNLOAD_PROXY_FALLBACK_PREFIX` *(optional)* — override the backup download mirror prefix (defaults to `https://gh-proxy.com/` when no custom primary proxy is set)
+   - `VITE_DOWNLOAD_PROXY_PREFIX` *(optional)* — override the default China GitHub Release download mirror prefix (defaults to `https://gh-proxy.com/`)
+   - `VITE_DOWNLOAD_PROXY_FALLBACK_PREFIX` *(optional)* — add a second download mirror (disabled by default)
 4. Deploy! Because `src/engine/cat_cursor_wasm.wasm` is prebuilt, Vercel only runs `npm run build` (~5 seconds) with zero Rust toolchain needed on Vercel.

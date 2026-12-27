@@ -13,8 +13,7 @@ export const LINUX_X64_DEB_URL = `${DOWNLOAD_URL}/PawCursor-linux-x86_64.deb`;
 export const LINUX_ARM64_APPIMAGE_URL = `${DOWNLOAD_URL}/PawCursor-linux-arm64.AppImage`;
 export const LINUX_ARM64_DEB_URL = `${DOWNLOAD_URL}/PawCursor-linux-arm64.deb`;
 
-const DEFAULT_PRIMARY_PROXY = 'https://ghfast.top/';
-const DEFAULT_FALLBACK_PROXY = 'https://gh-proxy.com/';
+const DEFAULT_PRIMARY_PROXY = 'https://gh-proxy.com/';
 
 function normalizeProxyPrefix(raw: string | undefined): string | null {
   const trimmed = (raw ?? '').trim();
@@ -42,18 +41,10 @@ function buildMirrorNodes(): MirrorNode[] {
   const envPrimary = normalizeProxyPrefix(import.meta.env.VITE_DOWNLOAD_PROXY_PREFIX);
   const envFallback = normalizeProxyPrefix(import.meta.env.VITE_DOWNLOAD_PROXY_FALLBACK_PREFIX);
 
-  const prefixes: string[] = [];
-  if (envPrimary) {
-    prefixes.push(envPrimary);
-    if (envFallback && envFallback !== envPrimary) {
-      prefixes.push(envFallback);
-    }
-  } else {
-    prefixes.push(DEFAULT_PRIMARY_PROXY);
-    const second = envFallback ?? DEFAULT_FALLBACK_PROXY;
-    if (second && second !== DEFAULT_PRIMARY_PROXY) {
-      prefixes.push(second);
-    }
+  const primary = envPrimary ?? DEFAULT_PRIMARY_PROXY;
+  const prefixes = [primary];
+  if (envFallback && envFallback !== primary) {
+    prefixes.push(envFallback);
   }
 
   return prefixes.map(toMirrorNode);
