@@ -95,7 +95,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 
 ## 命令行
 
-托盘图标里可以换宠物、调大小、隐藏小猫、回窝休息、切换模式或退出。`Ctrl+Alt+C`（macOS 是 `⌃⌥C`）显示或隐藏小猫。
+托盘图标里可以换宠物、调大小、隐藏小猫、回窝休息、切换桌面玩耍模式或退出。`Ctrl+Alt+C`（macOS 是 `⌃⌥C`）显示或隐藏小猫；隐藏状态会被记住，重启程序后保持隐藏，直到再次显示。
 
 在菜单里选的设置会保存到 `%APPDATA%\Cat Cursor\settings.txt`（macOS 为 `~/Library/Application Support/Cat Cursor/settings.txt`，Linux 为 `~/.local/share/pawcursor/settings.txt`）。命令行选项只影响这一次运行：
 
@@ -177,6 +177,9 @@ cargo run --example sheet -- --nest-styles target/nest_styles.png             # 
 8. 在任务管理器里结束主进程：箭头恢复。如果没有恢复，再启动并正常退出一次即可。
 9. 在缩放比例不同的两块屏幕之间移动：猫和小圆点的大小、位置正确。
 10. 睡眠唤醒、锁屏和解锁之后：猫仍然正常。
+11. 桌面玩耍模式（托盘勾选或 `--roam`）：猫在屏幕上自主溜达、休息、玩毛线球，系统箭头保持原样；取消勾选后冲向指针回位，不瞬移。
+12. 用托盘「显示小猫」或 `Ctrl+Alt+C` 隐藏后重启：仍保持隐藏，托盘勾选项为未勾选；再次显示后从原地继续。
+13. 待机或睡着时移动鼠标、点击、滚轮：猫立即响应（Raw Input 唤醒），不需要等下一帧。
 
 猫不能显示在系统通知上面：Windows 把通知放在普通程序够不到的一层。要做到这一点，程序需要签名、安装到 Program Files，并申请 UIAccess 权限。
 
