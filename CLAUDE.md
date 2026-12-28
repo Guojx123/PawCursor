@@ -8,7 +8,7 @@ PawCursor（爪爪光标）：跨平台 Rust 桌面宠物（macOS / Windows / Li
 - `src/main.rs` + `src/app.rs`：桌面端事件循环、帧调度、窗口/输入/设置编排；创建 panic/wake 代理。
 - `src/tray.rs`、`src/settings.rs`、`src/update.rs`、`src/intro.rs`：托盘菜单、`settings.txt`、GitHub Releases 自动更新、开场动画。
 - `src/platform/mod.rs`：平台接口与跨平台 `wake()` 唤醒（macOS NSEvent 全局监听 / Windows Raw Input → `EventLoopProxy`，16ms 合并限流）；`macos.rs`、`windows.rs`（+ `windows/output.rs`）、`linux.rs` 各自实现 `Senses`、`over_menu`、`is_fullscreen`、`Arrow`、自启动等。
-- `src/cat.rs`、`src/cat/motion.rs`、`src/cat/yarn.rs`：宠物行为、漫游（roam）、跟随/冲刺、毛线球。
+- `src/cat.rs`、`src/cat/motion.rs`、`src/cat/yarn.rs`：宠物行为、漫游（roam）、鼠标拎起拖拽（`carried`/`lift`）、跟随/冲刺、毛线球。
 - `tests/motion.rs`、`tests/roam.rs` 等集成测试；`examples/pets/` 示例宠物。
 
 ## 常用命令

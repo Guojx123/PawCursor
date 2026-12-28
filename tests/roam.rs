@@ -46,6 +46,7 @@ fn roam_mode_wanders_by_itself_and_ignores_the_pointer() {
         // Clicks and scrolls elsewhere must not make the roaming pet swat or roll.
         assert!(cat.impact < 0.01, "click was reacted to at frame {i}: impact {}", cat.impact);
         assert!(cat.ball < 0.01, "scroll was reacted to at frame {i}: ball {}", cat.ball);
+        assert!(!cat.is_carried(), "clicks far from the pet must not pick it up");
     }
 
     assert!(travelled > 400.0, "roaming pet should explore the desktop, moved only {travelled:.0}");
@@ -85,6 +86,66 @@ fn leaving_roam_returns_to_following_the_pointer() {
         clicked |= before < 0.5 && cat.impact > 0.5;
     }
     assert!(clicked, "leaving roam should restore pointer click reactions");
+}
+
+#[test]
+fn a_roaming_pet_can_be_picked_up_and_carried_with_the_mouse() {
+    let mut cat = Cat::new(vec2(300.0, 300.0));
+    cat.set_bounds(bounds().0, bounds().1);
+    cat.set_roam(true);
+    let far = vec2(790.0, 10.0);
+    for _ in 0..60 {
+        cat.update(DT, Input::at(far));
+    }
+    let start = cat.screen();
+    let before_pose = cat.pose;
+
+    // Press on the body (slightly above the ground origin) to pick the pet up.
+    let grab = start + vec2(0.0, -16.0);
+    let held = Input { pointer: grab, buttons: [true, false, false], ..Default::default() };
+    cat.update(DT, held);
+    assert!(cat.is_carried(), "left press on the body should pick the pet up");
+    for _ in 0..60 {
+        cat.update(DT, held);
+    }
+    assert!(cat.lift > 0.9, "lift pose should blend in, lift={}", cat.lift);
+    assert!(
+        cat.pose.shadow_scale < before_pose.shadow_scale * 0.85,
+        "lifted shadow should shrink: {} -> {}",
+        before_pose.shadow_scale,
+        cat.pose.shadow_scale
+    );
+    assert!(
+        cat.pose.pelvis.y > before_pose.pelvis.y + 8.0,
+        "body should hang above the desk: {} -> {}",
+        before_pose.pelvis.y,
+        cat.pose.pelvis.y
+    );
+
+    // Drag to a new spot: the pet follows the pointer with its grab offset.
+    let target = vec2(520.0, 330.0);
+    let drag_pointer = target + vec2(0.0, -16.0);
+    let dragged = Input { pointer: drag_pointer, buttons: [true, false, false], ..Default::default() };
+    for _ in 0..60 {
+        cat.update(DT, dragged);
+    }
+    let dragged_to = cat.screen();
+    assert!(dragged_to.distance(target) < 16.0, "should follow the drag to {target:?}, at {dragged_to:?}");
+
+    // Release: put down at the drop spot and settle there.
+    for _ in 0..20 {
+        cat.update(DT, Input::at(drag_pointer));
+    }
+    assert!(!cat.is_carried(), "releasing the button should put the pet down");
+    assert!(cat.lift < 0.1, "lift pose should fade out after landing, lift={}", cat.lift);
+    let dropped_at = cat.screen();
+    assert!(dropped_at.distance(target) < 20.0, "should land where dropped: {dropped_at:?}");
+
+    // After a short rest it resumes exploring from the dropped spot.
+    for _ in 0..60 * 12 {
+        cat.update(DT, Input::at(far));
+    }
+    assert!(cat.screen().distance(dropped_at) > 20.0, "should resume wandering after being put down");
 }
 
 #[test]

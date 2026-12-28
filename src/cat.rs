@@ -46,6 +46,8 @@ const ROAM_REACH: f32 = 6.0;
 const ROAM_SIDE: f32 = 80.0;
 const ROAM_TOP: f32 = 84.0;
 const ROAM_BOTTOM: f32 = 10.0;
+/// How near a click has to land to the roaming pet's body to pick it up, in cat units.
+const GRAB_RADIUS: f32 = 36.0;
 /// Ground distance traveled per stride at a walk and at a gallop.
 const STEP: [f32; 2] = [36.0, 82.0];
 /// Stride frequency bounds (cycles/sec): calm walk -> official fast walk (3.5 Hz) & gallop (4.8 Hz).
@@ -281,6 +283,16 @@ pub struct Cat {
     roam_speed: f32,
     /// Seconds left to linger at the current spot before roaming on.
     roam_dwell: f32,
+    /// Desktop-play drag: the user is carrying the pet with the mouse.
+    carried: bool,
+    /// Previous left-button state, for the press edge that picks the pet up.
+    grab_prev: bool,
+    /// Screen-space offset of the pet from the pointer while carried.
+    grab_offset: Vec2,
+    /// How far the picked-up, dangling pose is blended in (`0..1`).
+    pub lift: f32,
+    /// Sideways swing of the dangling body while carried (`-1..1`).
+    carry_swing: f32,
     manner: Arc<Manner>,
 }
 
@@ -395,6 +407,11 @@ impl Cat {
             roam_goal: at,
             roam_speed: 90.0,
             roam_dwell: 0.0,
+            carried: false,
+            grab_prev: false,
+            grab_offset: Vec2::ZERO,
+            lift: 0.0,
+            carry_swing: 0.0,
             manner: Arc::default(),
         };
         cat.reset_micro_paws();
@@ -632,6 +649,11 @@ impl Cat {
         (self.flip, self.barrel, self.hearts, self.stars) = (0.0, 0.0, 0.0, 0.0);
         self.dragging = false;
         self.stretch = 0.0;
+        self.carried = false;
+        self.grab_prev = false;
+        self.lift = 0.0;
+        self.carry_swing = 0.0;
+        self.grab_offset = Vec2::ZERO;
         if let Some(yarn) = self.yarn.as_mut() {
             yarn.held = false;
             yarn.chasing = false;
@@ -669,6 +691,11 @@ impl Cat {
         self.roam
     }
 
+    /// Whether the user is currently carrying the roaming pet with the mouse.
+    pub fn is_carried(&self) -> bool {
+        self.carried
+    }
+
     /// Turns desktop play mode on or off. Entering it wakes a pet in its bed and
     /// sends it exploring; leaving it hands control straight back to the pointer.
     pub fn set_roam(&mut self, roam: bool) {
@@ -678,6 +705,7 @@ impl Cat {
         self.roam = roam;
         self.dash = 0.0;
         self.still = 0.0;
+        self.grab_prev = false;
         if roam {
             if self.nest != NestMode::Active {
                 self.wake_from_nest();
@@ -687,6 +715,7 @@ impl Cat {
             self.roam_dwell = 0.35;
             self.wake = 0.0;
         } else {
+            self.carried = false;
             self.rest_at = self.pointer;
             // Coming back from roaming, dash back to the pointer instead of
             // letting the follow leash snap the cat across the screen in one frame.
@@ -697,6 +726,54 @@ impl Cat {
                 self.way = gap.to_angle();
             }
         }
+    }
+
+    /// Picks the roaming pet up with a left press on its body and carries it with
+    /// the pointer until the button is released.
+    fn grab_or_carry(&mut self, pointer_screen: Vec2, pressed: bool) {
+        if self.carried {
+            if !pressed {
+                self.carried = false;
+                self.body.kick(|p| p.squash -= 0.09);
+                self.roam_goal = self.at;
+                self.roam_dwell = mix(1.5, 3.5, self.roll_dice());
+                self.still = 0.0;
+            }
+        } else if pressed && !self.grab_prev && self.nest == NestMode::Active {
+            // The figure stands above the ground origin; aim at the middle of its body.
+            let body = self.screen() + vec2(0.0, -16.0);
+            if pointer_screen.distance(body) <= GRAB_RADIUS {
+                self.carried = true;
+                self.grab_offset = self.screen() - pointer_screen;
+                self.end_act();
+                self.reset_events();
+                self.meow = None;
+                self.volume = None;
+                self.clicks.clear();
+                (self.flip, self.barrel, self.hearts, self.stars) = (0.0, 0.0, 0.0, 0.0);
+                self.ball = 0.0;
+                self.rolled = 0.0;
+                self.purr = 0.0;
+                self.fall = 0.0;
+                self.dizzy = 0.0;
+                self.release = 0.0;
+                self.still = 0.0;
+                self.dash = 0.0;
+                self.pace = 0.0;
+                self.trail = Vec2::ZERO;
+                self.carry_swing = 0.0;
+                if let Some(yarn) = self.yarn.as_mut() {
+                    yarn.chasing = false;
+                    yarn.rallies = 0;
+                }
+                self.body.kick(|p| {
+                    p.squash += 0.08;
+                    p.chest.y += 6.0;
+                    p.head.y += 5.0;
+                });
+            }
+        }
+        self.grab_prev = pressed;
     }
 
     /// Picks a fresh place on the desktop to stroll to and how long to linger there.
@@ -861,7 +938,14 @@ impl Cat {
             || self.micro_paws.iter().any(|m| m.stepping)
             || [self.tap[0], self.tap[1], self.ball, self.stretch, self.purr, self.fall, self.impact]
                 .into_iter()
-                .chain([self.flip.abs(), self.barrel.abs(), self.hearts, self.stars])
+                .chain([
+                    self.flip.abs(),
+                    self.barrel.abs(),
+                    self.hearts,
+                    self.stars,
+                    self.lift,
+                    f32::from(self.carried),
+                ])
                 .any(shown);
         if self.still < 0.15 || self.speed > 2.0 || busy {
             Activity::Moving
@@ -983,20 +1067,41 @@ impl Cat {
             return;
         }
 
-        // In desktop play mode the pointer no longer commands the pet: clicks,
-        // scrolls and shakes that would swat at or roll for the cursor are ignored.
+        // Desktop play: the pointer no longer commands the pet — clicks, scrolls
+        // and shakes no longer swat or roll for it — except a left press on the
+        // pet itself, which picks it up and carries it.
+        let raw = input;
         let input = if self.roam { Input { buttons: [false; 3], scroll: 0.0, shake: None, ..input } } else { input };
 
         self.track(gone, dt);
+        if self.roam {
+            self.grab_or_carry(raw.pointer, raw.buttons[0]);
+        }
+        // The dangling pose eases in on pick-up and back out on release.
+        let lift_goal = f32::from(self.carried);
+        self.lift = ease(self.lift, lift_goal, if self.carried { 18.0 } else { 11.0 }, dt);
+        if (self.lift - lift_goal).abs() < 0.002 {
+            self.lift = lift_goal;
+        }
+        let swing_goal = if self.carried {
+            (to_screen(self.pointer_vel, 0.0).x / 260.0).clamp(-1.0, 1.0) + self.phase(2.4).sin() * 0.35
+        } else {
+            0.0
+        };
+        self.carry_swing = ease(self.carry_swing, swing_goal, 11.0, dt);
+        if !self.carried && self.lift == 0.0 {
+            self.carry_swing = 0.0;
+        }
+
         // Remember the rest state before roam_plan can reset `still` for a new stroll.
         let was_asleep = self.lie > 0.5 && self.resting();
-        if self.roam {
+        if self.roam && !self.carried {
             self.roam_plan(dt);
         }
 
         let scrolled_now = input.scroll.abs() > 1e-3;
-        let walking = self.roam && (self.roam_goal - self.at).length() > ROAM_REACH + 0.5;
-        let moved = if self.roam { walking } else { to_screen(gone, 0.0).length() > 0.2 };
+        let walking = self.roam && !self.carried && (self.roam_goal - self.at).length() > ROAM_REACH + 0.5;
+        let moved = if self.roam { walking || self.carried } else { to_screen(gone, 0.0).length() > 0.2 };
         let active = input.buttons.contains(&true) || scrolled_now || input.volume.is_some();
         if self.roam {
             if active && !moved && !scrolled_now {
@@ -1196,6 +1301,12 @@ impl Cat {
 
     /// Updates curious head & pupil gaze tracking toward the cursor dot or active toy.
     fn update_gaze(&mut self, dt: f32) {
+        if self.carried {
+            // Held up in front of the viewer: look straight ahead with still pupils.
+            self.gaze_yaw = ease(self.gaze_yaw, 0.0, 24.0, dt);
+            self.gaze_look = self.gaze_look.lerp(Vec2::ZERO, 1.0 - (-40.0 * dt).exp());
+            return;
+        }
         let (gaze_pos, gaze_vel) = self.gaze_target();
         let to_dot = gaze_pos - self.at;
         let dist = to_dot.length();
@@ -1235,6 +1346,8 @@ impl Cat {
             || self.sit > 0.15
             || self.lie > 0.15
             || self.stretch > 0.1
+            || self.carried
+            || self.lift > 0.1
             || self.act.is_some();
         if active_gait {
             self.reset_micro_paws();
@@ -1318,6 +1431,8 @@ impl Cat {
             && self.sit < 0.15
             && self.lie < 0.15
             && self.stretch < 0.1
+            && !self.carried
+            && self.lift < 0.05
             && self.act.is_none()
         {
             for &i in ground_paws {
@@ -1516,6 +1631,41 @@ impl Cat {
             pose = pose.lerp(&own(PoseName::Fallen, landed), self.fall);
         }
 
+        // Picked up by the scruff in desktop play: the whole body hangs above
+        // the desk, legs dangle and kick, ears flatten and the tail trails.
+        if self.lift > 0.001 {
+            let l = self.lift;
+            let bob = self.phase(3.2).sin();
+            Channel::Jump.add(&mut pose, 16.0 * l + 1.2 * l * bob);
+            pose.root_roll += self.carry_swing * 0.15 * l;
+            pose.chest_roll += self.carry_swing * 0.11 * l;
+            pose.squash += 0.05 * l;
+            pose.head_pitch -= deg(7.0) * l;
+            pose.head_roll += self.carry_swing * 0.12 * l;
+            pose.head_yaw *= 1.0 - l;
+            pose.look = pose.look.lerp(Vec2::ZERO, l);
+            for ear in &mut pose.ear_splay {
+                *ear -= 0.17 * l;
+            }
+            for ear in &mut pose.ear_pitch {
+                *ear += deg(9.0) * l;
+            }
+            pose.tail_lift = mix(pose.tail_lift, deg(-28.0), 0.85 * l);
+            pose.tail_curl_up = mix(pose.tail_curl_up, 0.0, l);
+            pose.tail_side += self.carry_swing * 0.45 * l + self.phase(3.8).sin() * 0.22 * l;
+            pose.tail_curl_side += self.phase(3.8).cos() * 0.30 * l;
+            let kick = self.phase(4.6);
+            for i in 0..pose.paws.len() {
+                let wobble = (kick + i as f32 * 1.55).sin();
+                pose.paws[i].y -= l * (5.0 - 2.2 * wobble);
+                pose.paws[i].z += if i < 2 { -2.4 * l } else { 1.8 * l };
+                pose.paw_curl[i] = pose.paw_curl[i].max(l * (0.35 + 0.18 * wobble.max(0.0)));
+            }
+            pose.shadow_scale *= 1.0 - 0.26 * l;
+            pose.shadow_alpha *= 1.0 - 0.40 * l;
+            pose.eye_happy = pose.eye_happy.max(0.65 * l);
+        }
+
         if self.manner.habits.gait == Gait::Float {
             let lift = (10. + 3. * self.phase(2.5).sin()) * (1. - self.sit) * (1. - self.ball) * (1. - self.fall);
             Channel::Jump.add(&mut pose, lift);
@@ -1537,10 +1687,14 @@ impl Cat {
 
     /// How much of a walk or a run it is in.
     fn moving(&self) -> f32 {
-        if self.is_repositioning() {
+        if self.is_repositioning() || self.carried {
             return 0.0;
         }
-        smooth(4.0, 18.0, self.speed) * (1.0 - self.ball) * (1.0 - self.fall) * (1.0 - self.sit * 0.85)
+        smooth(4.0, 18.0, self.speed)
+            * (1.0 - self.ball)
+            * (1.0 - self.fall)
+            * (1.0 - self.sit * 0.85)
+            * (1.0 - smooth(0.02, 0.25, self.lift))
     }
 
     /// The pet's own actions that go along with its steps, and how much.

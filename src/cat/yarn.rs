@@ -83,6 +83,9 @@ impl Cat {
 
     /// World ground target the pet's eyes & head should watch.
     pub(super) fn gaze_target(&self) -> (Vec2, Vec2) {
+        if self.carried {
+            return (self.at, Vec2::ZERO);
+        }
         if let Some(yarn) = self.yarn
             && self.nest == NestMode::Active
             && (yarn.chasing || yarn.held || yarn.velocity.length() > 35.0 || yarn.height > 3.0)
@@ -169,6 +172,7 @@ impl Cat {
             || input.scroll.abs() > 1e-3
             || input.shake.is_some();
         let can_chase = self.nest == NestMode::Active
+            && !self.carried
             && self.ball < 0.1
             && self.dizzy < 0.1
             && self.fall < 0.1
@@ -311,7 +315,7 @@ impl Cat {
     /// Step 2 (after `follow`): pet paw-bats the ball when chasing, or nudges it
     /// physically when walking/running past it.
     pub(super) fn interact_yarn(&mut self) {
-        if self.nest != NestMode::Active || self.ball > 0.1 || self.dizzy > 0.1 || self.fall > 0.1 {
+        if self.nest != NestMode::Active || self.carried || self.ball > 0.1 || self.dizzy > 0.1 || self.fall > 0.1 {
             return;
         }
         let Some(yarn) = self.yarn else { return };

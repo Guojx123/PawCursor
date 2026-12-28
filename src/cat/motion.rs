@@ -75,6 +75,40 @@ impl Cat {
             self.dash = 0.0;
         }
         let before = self.at;
+        if self.carried {
+            // Carried by the pointer: follow it with the grab offset, kept inside
+            // the desktop play area so the whole figure stays on screen.
+            let mut target = to_screen(self.pointer, 0.0) + self.grab_offset;
+            if let Some((min, max)) = self.desk_bounds {
+                let lo = vec2(min.x + ROAM_SIDE, min.y + ROAM_TOP);
+                let hi = vec2(max.x - ROAM_SIDE, max.y - ROAM_BOTTOM);
+                if hi.x > lo.x && hi.y > lo.y {
+                    target = target.clamp(lo, hi);
+                }
+            }
+            let goal = to_ground(target);
+            self.at += (goal - self.at) * (1.0 - (-34.0 * dt).exp());
+            let prev = self.heading;
+            self.heading = wrap(self.heading + wrap(FRAC_PI_2 - self.heading) * (1.0 - (-10.0 * dt).exp()));
+            self.yaw_rate = wrap(self.heading - prev) / dt.max(1e-4);
+            let instant = (self.at - before) / dt.max(1e-4);
+            self.vel = self.vel.lerp(instant.clamp_length_max(MAX_SPEED), 1.0 - (-24.0 * dt).exp());
+            self.vel_lag.step(self.vel, 300.0, 17.0, dt);
+            self.speed = to_screen(self.vel, 0.0).length();
+            if self.speed < 0.8 {
+                self.speed = 0.0;
+            }
+            self.running = false;
+            self.run_hold = 0.0;
+            self.run_blend = ease(self.run_blend, 0.0, 14.0, dt);
+            let h = dt / 4.0;
+            for _ in 0..4 {
+                let acc = (self.yaw_rate.clamp(-8.0, 8.0) - self.yaw_lag) * 210.0 - self.yaw_lag_vel * 13.0;
+                self.yaw_lag_vel += acc * h;
+                self.yaw_lag += self.yaw_lag_vel * h;
+            }
+            return;
+        }
         let chasing = self.chasing_yarn();
         let target = self.chase_target();
         let gap = target - self.at;
