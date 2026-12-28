@@ -29,7 +29,7 @@ RUSTFLAGS="-D warnings" cargo check --target x86_64-pc-windows-msvc --all-target
 - CI（`ci.yml`）在 macOS / Windows / Linux 都跑 `cargo clippy --all-targets --locked -- -D warnings`：新增平台代码必须考虑非目标平台的 `dead_code`/`unused_imports`（用 `#[cfg(...)]` 门控），不要只在 macOS 上验证。
 - 任何改动都必须保持三平台编译：共享代码优先放 `src/app.rs` / `src/cat*.rs`；平台相关逻辑放 `src/platform/` 并保持同名接口。
 - 隐藏/退出/进入玩耍模式时系统箭头必须恢复（macOS `Arrow::show`；Windows `restore()` + guard 进程）；隐藏后宠物暂停、显示后原地继续。
-- 网络仅存在于 `src/update.rs`：只允许 `https://github.com/Mars-Sea/PawCursor/` 前缀；每日最多自动检查一次（`settings.txt` 的 `last_update_check`）；下载必须通过 `SHA256SUMS.txt` 校验，缺失即拒绝安装。**更新源仍硬编码为上游 Mars-Sea 仓库**，改 fork 发布地址时需同步修改 `RELEASE_API`/`RELEASES_PAGE` 和 `is_allowed_release_url`。
+- 网络仅存在于 `src/update.rs`：只允许 `https://github.com/Guojx123/PawCursor/` 前缀；每日最多自动检查一次（`settings.txt` 的 `last_update_check`）；下载必须通过 `SHA256SUMS.txt` 校验，缺失即拒绝安装。**更新源硬编码为 `Guojx123/PawCursor` 仓库**，改发布地址时需同步修改 `RELEASE_API`/`RELEASES_PAGE` 和 `is_allowed_release_url`。
 - 宠物是纯数据 `pet.toml`，不执行代码；`settings.txt` 字段保持向后兼容（读取未知/缺失字段用默认值）。
 - 低功耗约束：空闲 15fps / 过渡 30fps / 入睡 8fps；WindowServer/LaunchServices/光标 TIFF 查询已降频或事件驱动，不要恢复成每 tick 全量轮询；macOS/Windows 入睡时靠 `wake()` 即时唤醒（Linux 保持 30Hz 轮询）。
 - 平台设置路径：macOS `~/Library/Application Support/Cat Cursor/`、Windows `%APPDATA%\Cat Cursor\`、Linux `~/.local/share/pawcursor/`。

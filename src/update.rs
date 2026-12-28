@@ -15,8 +15,8 @@ use std::{
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const RELEASES_API: &str = "https://api.github.com/repos/Mars-Sea/PawCursor/releases/latest";
-const RELEASES_PAGE: &str = "https://github.com/Mars-Sea/PawCursor/releases/latest";
+const RELEASES_API: &str = "https://api.github.com/repos/Guojx123/PawCursor/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/Guojx123/PawCursor/releases/latest";
 const AUTO_CHECK_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,7 +258,7 @@ fn expected_asset_name(os: &str, arch: &str, is_appimage: bool) -> Option<&'stat
 }
 
 fn is_allowed_release_url(url: &str) -> bool {
-    url.starts_with("https://github.com/Mars-Sea/PawCursor/")
+    url.starts_with("https://github.com/Guojx123/PawCursor/")
 }
 
 fn parse_release(body: &str, os: &str, arch: &str, is_appimage: bool) -> Result<ReleaseInfo, String> {
@@ -937,22 +937,22 @@ mod tests {
     fn parses_github_latest_release_payload() {
         let json = r#"{
             "tag_name": "v0.3.0",
-            "html_url": "https://github.com/Mars-Sea/PawCursor/releases/tag/v0.3.0",
+            "html_url": "https://github.com/Guojx123/PawCursor/releases/tag/v0.3.0",
             "draft": false,
             "id": 123456,
             "body": "Notes with \"quotes\" and \u4e2d\u6587",
             "assets": [
                 {
                     "name": "PawCursor-macos-arm64.dmg",
-                    "browser_download_url": "https://github.com/Mars-Sea/PawCursor/releases/download/v0.3.0/PawCursor-macos-arm64.dmg"
+                    "browser_download_url": "https://github.com/Guojx123/PawCursor/releases/download/v0.3.0/PawCursor-macos-arm64.dmg"
                 },
                 {
                     "name": "PawCursor-windows-x86_64.exe",
-                    "browser_download_url": "https://github.com/Mars-Sea/PawCursor/releases/download/v0.3.0/PawCursor-windows-x86_64.exe"
+                    "browser_download_url": "https://github.com/Guojx123/PawCursor/releases/download/v0.3.0/PawCursor-windows-x86_64.exe"
                 },
                 {
                     "name": "SHA256SUMS.txt",
-                    "browser_download_url": "https://github.com/Mars-Sea/PawCursor/releases/download/v0.3.0/SHA256SUMS.txt"
+                    "browser_download_url": "https://github.com/Guojx123/PawCursor/releases/download/v0.3.0/SHA256SUMS.txt"
                 }
             ]
         }"#;
@@ -989,8 +989,8 @@ mod tests {
           "tag_name": "v0.4.0",
           "body": "\ud83d\udc3e",
           "assets": [
-            {"name":"PawCursor-linux-arm64.deb","browser_download_url":"https://github.com/Mars-Sea/PawCursor/releases/download/v0.4.0/arm.deb"},
-            {"name":"PawCursor-linux-arm64.AppImage","browser_download_url":"https://github.com/Mars-Sea/PawCursor/releases/download/v0.4.0/arm.AppImage"},
+            {"name":"PawCursor-linux-arm64.deb","browser_download_url":"https://github.com/Guojx123/PawCursor/releases/download/v0.4.0/arm.deb"},
+            {"name":"PawCursor-linux-arm64.AppImage","browser_download_url":"https://github.com/Guojx123/PawCursor/releases/download/v0.4.0/arm.AppImage"},
             {"name":"PawCursor-linux-arm64.deb","browser_download_url":"https://example.org/other"}
           ]
         }"#;
@@ -1049,10 +1049,10 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *PawCursor-wind
         let release = ReleaseInfo {
             tag: "v9.9.9".into(),
             version: "9.9.9".into(),
-            html_url: "https://github.com/Mars-Sea/PawCursor/releases/tag/v9.9.9".into(),
+            html_url: "https://github.com/Guojx123/PawCursor/releases/tag/v9.9.9".into(),
             asset_name: Some("PawCursor-macos-arm64.dmg".into()),
             asset_url: Some(
-                "https://github.com/Mars-Sea/PawCursor/releases/download/v9.9.9/PawCursor-macos-arm64.dmg".into(),
+                "https://github.com/Guojx123/PawCursor/releases/download/v9.9.9/PawCursor-macos-arm64.dmg".into(),
             ),
             checksums_url: None,
         };
