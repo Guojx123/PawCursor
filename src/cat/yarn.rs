@@ -74,6 +74,8 @@ impl Cat {
             && self.nest == NestMode::Active
         {
             to_ground(yarn.pos)
+        } else if self.roam {
+            self.roam_goal
         } else {
             self.pointer
         }
@@ -86,6 +88,9 @@ impl Cat {
             && (yarn.chasing || yarn.held || yarn.velocity.length() > 35.0 || yarn.height > 3.0)
         {
             return (to_ground(yarn.pos), to_ground(yarn.velocity));
+        }
+        if self.roam {
+            return (self.roam_goal, self.vel);
         }
         (self.pointer, self.pointer_vel)
     }
@@ -157,7 +162,9 @@ impl Cat {
         let ptr_vel = to_screen(self.pointer_vel, 0.0);
         let cat_pos = self.screen();
         let just_pressed = input.buttons[0] && !prev_held_left;
-        let user_busy = self.pace > 95.0
+        // A roaming pet is not distracted by a pointer being moved around elsewhere.
+        let pointer_pace = if self.roam { 0.0 } else { self.pace };
+        let user_busy = pointer_pace > 95.0
             || input.buttons.contains(&true)
             || input.scroll.abs() > 1e-3
             || input.shake.is_some();
@@ -168,7 +175,7 @@ impl Cat {
             && self.loading < 0.1;
         let sit_after = self.manner.habits.sit_after;
         let still = self.still;
-        let pace = self.pace;
+        let pace = pointer_pace;
         let next_idle_wait = mix(6.5, 12.0, self.roll_dice());
 
         let Some(yarn) = self.yarn.as_mut() else { return };
@@ -285,10 +292,10 @@ impl Cat {
             }
         } else if yarn.rallies > 0 {
             yarn.chasing = true;
-        } else if still > 2.6
-            && still < (sit_after - 0.5).max(3.0)
+        } else if still > if self.roam { 1.2 } else { 2.6 }
+            && (self.roam || still < (sit_after - 0.5).max(3.0))
             && yarn.velocity.length() < 10.0
-            && (yarn.pos - cat_pos).length() < 260.0
+            && (yarn.pos - cat_pos).length() < if self.roam { 440.0 } else { 260.0 }
         {
             yarn.idle_play -= dt;
             if yarn.idle_play <= 0.0 {

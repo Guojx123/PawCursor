@@ -292,6 +292,31 @@ fn fast_sweeps_and_reversals_keep_the_pointer_within_reach() {
 }
 
 #[test]
+fn fast_sweeps_hold_a_tight_leash() {
+    // Beyond the stand-off reach, a fast sweep should not trail by more than
+    // a few paw-widths; the leash tightens as pace climbs.
+    for hz in [60i32, 120] {
+        let dt = 1.0 / hz as f32;
+        for speed in [3600., 9600.] {
+            for axis in [Vec2::X, Vec2::Y] {
+                let mut cat = Cat::new(Vec2::ZERO);
+                let mut input = Input::default();
+                cat.update(dt, input);
+                for i in 0..hz {
+                    input.pointer += axis * (speed * dt * if i < hz / 2 { 1. } else { -1. });
+                    cat.update(dt, input);
+                    if i > 0 {
+                        let gap = input.pointer.distance(cat.screen());
+                        let limit = if axis.x == 0.0 { 25.0 } else { 46.0 };
+                        assert!(gap < limit, "{hz} Hz, {speed}/s, {axis}, frame {i}: {gap}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn chasing_resumes_when_a_jump_turns_into_a_sweep() {
     let mut cat = Cat::new(Vec2::ZERO);
     cat.update(1. / 60., Input::at(Vec2::X * 900.));

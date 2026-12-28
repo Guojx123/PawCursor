@@ -63,12 +63,25 @@ pub struct Updater {
     state: State,
     started: Instant,
     auto_check_pending: bool,
+    auto_checked: bool,
     worker: Option<Receiver<WorkerMessage>>,
 }
 
 impl Updater {
     pub fn new(auto_check: bool) -> Self {
-        Updater { state: State::Idle, started: Instant::now(), auto_check_pending: auto_check, worker: None }
+        Updater {
+            state: State::Idle,
+            started: Instant::now(),
+            auto_check_pending: auto_check,
+            auto_checked: false,
+            worker: None,
+        }
+    }
+
+    /// True once after the automatic background check has started, so the
+    /// caller can record when it happened.
+    pub fn took_auto_check(&mut self) -> bool {
+        std::mem::take(&mut self.auto_checked)
     }
 
     pub fn initial_label() -> String {
@@ -100,6 +113,7 @@ impl Updater {
         if self.auto_check_pending && matches!(self.state, State::Idle) && now - self.started >= AUTO_CHECK_DELAY {
             self.auto_check_pending = false;
             self.start_check(false);
+            self.auto_checked = true;
         }
         let message = match self.worker.as_ref().map(Receiver::try_recv) {
             Some(Ok(msg)) => {
@@ -319,7 +333,8 @@ fn apply_release(release: &ReleaseInfo) -> Result<InstallOutcome, String> {
 }
 
 fn verify_download(file: &Path, asset_name: &str, checksums_url: Option<&str>) -> Result<(), String> {
-    let Some(url) = checksums_url else { return Ok(()) };
+    // Fail closed: an update without a published checksum file is never installed.
+    let url = checksums_url.ok_or_else(|| format!("missing SHA256SUMS.txt for {asset_name}"))?;
     let sums = fetch_text(url)?;
     let expected =
         parse_sha256sums(&sums, asset_name).ok_or_else(|| format!("checksum entry not found for {asset_name}"))?;
@@ -1051,6 +1066,10 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *PawCursor-wind
                 tooltip: "PawCursor（有新版本 v9.9.9）".into(),
             })
         );
+
+        // A download without a checksum entry can never be verified, so it fails closed.
+        let missing = verify_download(Path::new("/nonexistent"), "PawCursor-macos-arm64.dmg", None);
+        assert!(missing.is_err(), "missing checksums must reject the update");
 
         let (tx, rx) = mpsc::channel();
         updater.state = State::Installing(release.clone());

@@ -6,24 +6,30 @@ impl Cat {
     pub(super) fn track(&mut self, delta: Vec2, dt: f32) {
         let screen = to_screen(delta, 0.0);
         let travel = screen.length();
-        // A nudge after the cat has settled starts at its current stance,
-        // rather than sending it back to the direction of the previous chase.
-        if self.is_repositioning() && travel > 0.15 && !self.resting() {
-            self.way = self.heading;
-            self.trail = Vec2::ZERO;
-        }
-        // A large sample during a sweep is not a teleport. Only dash from
-        // rest, and give control back as soon as the pointer keeps moving.
-        if travel > 3.5 {
-            if travel > 480.0 && self.pace < 120.0 && self.dash == 0.0 && !self.held[0] {
-                self.start_dash();
-            } else {
-                self.dash = 0.0;
+        let rate = travel / dt.max(0.0001);
+        if !self.roam {
+            // A nudge after the cat has settled starts at its current stance,
+            // rather than sending it back to the direction of the previous chase.
+            if self.is_repositioning() && travel > 0.15 && !self.resting() {
+                self.way = self.heading;
+                self.trail = Vec2::ZERO;
+            }
+            // A large sample during a sweep is not a teleport. Only dash from
+            // rest, and give control back as soon as the pointer keeps moving.
+            if travel > 3.5 {
+                if travel > 480.0 && self.pace < 120.0 && self.dash == 0.0 && !self.held[0] {
+                    self.start_dash();
+                } else {
+                    self.dash = 0.0;
+                }
             }
         }
-        let rate = travel / dt.max(0.0001);
         self.pace = ease(self.pace, rate.min(MAX_SPEED), if rate > self.pace { 22.0 } else { 10.0 }, dt);
         self.pointer_vel = self.pointer_vel.lerp(delta / dt.max(0.0001), 1.0 - (-30.0 * dt).exp());
+        if self.roam {
+            // The pointer can still flick the yarn ball, but it never steers or dashes the roaming pet.
+            return;
+        }
         // A short stroke in screen space rejects jitter equally along both axes.
         self.trail = (self.trail * (-6.0 * dt).exp() + screen).clamp_length_max(10.0);
         if self.trail.length() > 3.5 {
@@ -72,12 +78,20 @@ impl Cat {
         let chasing = self.chasing_yarn();
         let target = self.chase_target();
         let gap = target - self.at;
-        let reach = if chasing { 24.0 } else { self.manner.motion.follow_distance };
+        let reach = if chasing {
+            24.0
+        } else if self.roam {
+            ROAM_REACH
+        } else {
+            self.manner.motion.follow_distance
+        };
         let resting = self.resting() && !chasing;
         let side = if self.way.cos() < -0.01 { 1.0 } else { -1.0 };
         let face = FRAC_PI_2 + side * 0.65;
         let stopped = !chasing && (self.still > 0.46 || self.loading > 0.1) && self.dash == 0.0;
-        let calling = self.meow.is_some() && self.pace < 25.0 && !chasing;
+        // In desktop play mode the cat's own pace drives steering, not the pointer's.
+        let drive_pace = if self.roam { self.speed } else { self.pace };
+        let calling = self.meow.is_some() && drive_pace < 25.0 && !chasing;
         let goal = if matches!(self.act, Some((Act::Stretch, _))) {
             FRAC_PI_2 + side * 1.05
         } else if (self.aims() || chasing) && gap.length() > 4.0 {
@@ -102,7 +116,7 @@ impl Cat {
                 let projected = to_screen(dir(goal), 0.0).length();
                 let turn = smooth(1.2, 2.2, wrap(goal - self.heading).abs());
                 let walking = mix(1.55, 5.8, turn) / projected;
-                mix(walking, 17.0, smooth(95.0, 290.0, self.pace))
+                mix(walking, 17.0, smooth(95.0, 290.0, drive_pace))
             };
             self.steer(goal, rate * self.manner.motion.turn_speed, dt);
         } else {
@@ -122,9 +136,21 @@ impl Cat {
                 }
             } else if chasing {
                 // Run briskly after the rolling toy ball (capped so you enjoy watching the sprint!).
+                // A roaming pet keeps it a little calmer.
                 let desired = gap.normalize_or_zero() * pull * (1.0 - (-11.0 * dt).exp());
-                let step = desired.clamp_length_max(980.0 * dt);
+                let cap = if self.roam { 420.0 } else { 980.0 };
+                let step = desired.clamp_length_max(cap * dt);
                 self.at += step;
+            } else if self.roam {
+                // Stroll to the chosen spot at a calm pace, easing into the last steps.
+                // The pace is in screen space, so perspective foreshortening does not
+                // make vertical strolls crawl.
+                if pull > 0.0 {
+                    let dir = gap.normalize_or_zero();
+                    let pace = self.roam_speed / to_screen(dir, 0.0).length().max(0.3);
+                    let step = (pull * (1.0 - (-9.0 * dt).exp())).min(pace * dt);
+                    self.at += dir * step;
+                }
             } else {
                 let rate = if self.dragging { 44.0 } else { 32.0 };
                 self.at += gap.normalize_or_zero() * pull * (1.0 - (-rate * dt).exp());
@@ -140,14 +166,16 @@ impl Cat {
                 self.at += shift.clamp_length_max(limit * dt);
             }
         }
-        if !resting && self.dash == 0.0 && !chasing {
+        if !resting && self.dash == 0.0 && !chasing && !self.roam {
             // Keep normal walking and the pet's chosen stand-off intact.
             // Compress only the extra screen-space lag, smoothly approaching
             // twice the slack. A shake can play in place within a wider area.
             let offset = self.pointer - self.at;
             let distance = offset.length();
             if distance > reach {
-                let slack = if self.stays() { 30.0 } else { 8.0 };
+                // Fast chases keep a tighter leash, so a quick sweep never
+                // leaves a wide lag between the pointer and the paws.
+                let slack = if self.stays() { 30.0 } else { mix(8.0, 4.0, smooth(300.0, 1400.0, self.pace)) };
                 let screen = to_screen(offset, 0.0).length();
                 let lag = screen * (1.0 - reach / distance);
                 if lag > slack {

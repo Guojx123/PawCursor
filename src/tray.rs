@@ -21,6 +21,7 @@ const SIZES: [u32; 6] = [60, 80, 100, 130, 160, 200];
 pub enum Command {
     Show(bool),
     Replace(bool),
+    Roam(bool),
     Nest(bool),
     Sound(bool),
     Yarn(bool),
@@ -77,6 +78,7 @@ pub struct Tray {
     _keys: Option<GlobalHotKeyManager>,
     show: CheckMenuItem,
     replace: CheckMenuItem,
+    roam: CheckMenuItem,
     nest: CheckMenuItem,
     sound: CheckMenuItem,
     yarn: CheckMenuItem,
@@ -103,8 +105,9 @@ impl Tray {
             }
         }));
         let shortcut = if cfg!(target_os = "macos") { "⌃⌥C" } else { "Ctrl+Alt+C" };
-        let show = CheckMenuItem::new(format!("显示小猫（{shortcut}）"), true, true, None);
+        let show = CheckMenuItem::new(format!("显示小猫（{shortcut}）"), true, !settings.hidden, None);
         let replace = CheckMenuItem::new("用小圆点代替箭头", true, settings.replace, None);
+        let roam = CheckMenuItem::new("桌面玩耍模式（不跟随）", true, settings.roam, None);
         let yarn = CheckMenuItem::new("互动毛线球", true, settings.yarn, None);
         let sound = CheckMenuItem::new("动作音效", true, settings.sound, None);
         let swipe = CheckMenuItem::new("左右快滑回窝", true, settings.swipe_to_nest, None);
@@ -124,6 +127,7 @@ impl Tray {
         let menu = Menu::with_items(&[
             &show,
             &replace,
+            &roam,
             &nest,
             &swipe,
             &yarn,
@@ -155,6 +159,7 @@ impl Tray {
             _keys: keys,
             show,
             replace,
+            roam,
             nest,
             sound,
             yarn,
@@ -199,6 +204,8 @@ impl Tray {
                 return Some(Command::Show(self.show.is_checked()));
             } else if event.id == self.replace.id() {
                 return Some(Command::Replace(self.replace.is_checked()));
+            } else if event.id == self.roam.id() {
+                return Some(Command::Roam(self.roam.is_checked()));
             } else if event.id == self.yarn.id() {
                 return Some(Command::Yarn(self.yarn.is_checked()));
             } else if event.id == self.sound.id() {

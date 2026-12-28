@@ -11,6 +11,7 @@ A pet that takes the place of the mouse arrow.
   --size N                       its size in percent, from 40 to 300
   --cat PET                      the pet to show: black, orange or an installed one
   --follow                       keep the arrow, and follow it
+  --roam                         stay on the desktop and play by itself (no following)
   --demo                         follow a made-up pointer, and report on the frames
   --seconds N                    quit after so long
 

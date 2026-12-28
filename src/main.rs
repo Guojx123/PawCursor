@@ -38,9 +38,14 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let options = app::Options::from_args(args.iter().cloned())?;
-    let mut builder = EventLoop::builder();
+    let mut builder = EventLoop::<()>::with_user_event();
     platform::prepare(&mut builder);
+    let event_loop = builder.build()?;
+    let wake = event_loop.create_proxy();
+    platform::set_waker(move || {
+        let _ = wake.send_event(());
+    });
     let mut app = app::App::new(options)?;
-    builder.build()?.run_app(&mut app)?;
+    event_loop.run_app(&mut app)?;
     app.finish()
 }

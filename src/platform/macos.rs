@@ -2,10 +2,15 @@ use super::Signals;
 use block2::RcBlock;
 use cat_cursor::volume::{Change, Output, Volume};
 use glam::{DVec2, dvec2};
-use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
+use objc2::{
+    MainThreadMarker,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+};
 use objc2_app_kit::{
     NSApplicationActivationPolicy, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard,
-    NSPasteboardTypeString, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+    NSPasteboardTypeString, NSRunningApplication, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+    NSWorkspaceApplicationKey, NSWorkspaceWillLaunchApplicationNotification,
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect};
 use objc2_core_graphics::{
@@ -15,7 +20,7 @@ use objc2_core_graphics::{
     kCGMainMenuWindowLevel, kCGNullWindowID, kCGPopUpMenuWindowLevel, kCGWindowAlpha, kCGWindowBounds,
     kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowOwnerPID,
 };
-use objc2_foundation::{NSPoint, NSString};
+use objc2_foundation::{NSObjectProtocol, NSNotification, NSOperationQueue, NSPoint, NSString};
 use std::{
     env,
     ffi::c_void,
@@ -24,7 +29,7 @@ use std::{
     process::Command,
     ptr::{self, NonNull},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicI32, Ordering},
     },
     thread,
@@ -370,7 +375,9 @@ pub fn is_fullscreen(at: DVec2) -> bool {
         return false;
     };
     let own_pid = std::process::id() as i32;
-    let regular_pids = regular_app_pids(own_pid);
+    // Asking NSWorkspace for every running app is a costly LaunchServices query;
+    // only do it once a window is actually big enough to be fullscreen.
+    let mut regular_pids: Option<Vec<i32>> = None;
     let mut has_menubar = false;
     let mut has_below_notch_cover = false;
 
@@ -426,20 +433,25 @@ pub fn is_fullscreen(at: DVec2) -> bool {
             continue;
         }
 
+        let fullscreen = covers_display(rect, display_bounds);
+        let notch = !fullscreen && covers_below_notch(rect, display_bounds);
+        if !fullscreen && !notch {
+            continue;
+        }
+
         let pid = unsafe {
             let ptr = dict.value(ptr::from_ref(kCGWindowOwnerPID).cast());
             (!ptr.is_null()).then(|| &*ptr.cast::<CFNumber>()).and_then(CFNumber::as_i32)
         };
-        if !pid.is_some_and(|pid| regular_pids.contains(&pid)) {
+        let pids = regular_pids.get_or_insert_with(|| regular_app_pids(own_pid));
+        if !pid.is_some_and(|pid| pids.contains(&pid)) {
             continue;
         }
 
-        if covers_display(rect, display_bounds) {
+        if fullscreen {
             return true;
         }
-        if covers_below_notch(rect, display_bounds) {
-            has_below_notch_cover = true;
-        }
+        has_below_notch_cover = true;
     }
 
     has_below_notch_cover && !has_menubar
@@ -505,20 +517,11 @@ fn media_key(data: isize) -> Option<Change> {
     }
 }
 
-/// Whether an app is bouncing in the Dock.
-fn launching() -> bool {
-    // Some never say that they are done.
-    const AT_MOST: f64 = 15.0;
-    NSWorkspace::sharedWorkspace().runningApplications().iter().any(|app| {
-        !app.isFinishedLaunching()
-            && app.activationPolicy() == NSApplicationActivationPolicy::Regular
-            && app.launchDate().is_some_and(|date| -date.timeIntervalSinceNow() < AT_MOST)
-    })
-}
-
 pub struct Senses {
     /// Passive global scroll monitor (never blocks or delays events in Chrome/other apps).
     scroll_monitor: Option<Retained<AnyObject>>,
+    /// Passive global pointer monitor: only wakes the loop early when the mouse moves or clicks.
+    pointer_monitor: Option<Retained<AnyObject>>,
     /// Signed scroll delta accumulated in fixed-point hundredths of a pixel.
     scroll_delta: Arc<AtomicI32>,
     scrolls: u32,
@@ -529,6 +532,10 @@ pub struct Senses {
     volume_checked: Instant,
     loading: bool,
     loading_checked: Instant,
+    /// NSWorkspace launch-notification observers, kept alive until drop.
+    launch_observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    /// PIDs of regular apps seen launching and not yet finished (with when they started).
+    pending_launches: Arc<Mutex<Vec<(i32, Instant)>>>,
 }
 
 impl Senses {
@@ -542,6 +549,7 @@ impl Senses {
             let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
                 // SAFETY: AppKit passes a valid NSEvent pointer to the monitor handler.
                 let event = unsafe { event.as_ref() };
+                super::wake();
                 if event.r#type() == NSEventType::SystemDefined {
                     if event.subtype().0 == 8 && media_key(event.data1()).is_some() {
                         pending.store(event.data1() as i32, Ordering::Relaxed);
@@ -565,8 +573,65 @@ impl Senses {
                 &handler,
             )
         });
+        // A sleeping or idle pet otherwise waits for its next scheduled frame
+        // (up to ~83 ms) before it notices that the pointer started moving.
+        let pointer_monitor = MainThreadMarker::new().and_then(|_| {
+            let handler = RcBlock::new(move |_event: NonNull<NSEvent>| super::wake());
+            NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+                NSEventMask::MouseMoved
+                    | NSEventMask::LeftMouseDragged
+                    | NSEventMask::RightMouseDragged
+                    | NSEventMask::OtherMouseDragged
+                    | NSEventMask::LeftMouseDown
+                    | NSEventMask::LeftMouseUp
+                    | NSEventMask::RightMouseDown
+                    | NSEventMask::RightMouseUp
+                    | NSEventMask::OtherMouseDown
+                    | NSEventMask::OtherMouseUp,
+                &handler,
+            )
+        });
+        // Track launches by notification rather than scanning every running app
+        // each second: enumerating NSRunningApplication objects hits LaunchServices.
+        let pending_launches: Arc<Mutex<Vec<(i32, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
+        let launch_observers = MainThreadMarker::new().map_or_else(Vec::new, |_| {
+            let center = NSWorkspace::sharedWorkspace().notificationCenter();
+            let queue = NSOperationQueue::mainQueue();
+            let pending = Arc::clone(&pending_launches);
+            let handler = RcBlock::new(move |note: NonNull<NSNotification>| {
+                // SAFETY: AppKit passes a valid NSNotification pointer to the observer block.
+                let note = unsafe { note.as_ref() };
+                let Some(info) = note.userInfo() else { return };
+                // SAFETY: NSWorkspaceApplicationKey is a constant NSString key for this dictionary.
+                let key = unsafe { &*(NSWorkspaceApplicationKey as *const NSString).cast::<AnyObject>() };
+                let Some(app) = info.objectForKey(key).and_then(|obj| obj.downcast::<NSRunningApplication>().ok())
+                else {
+                    return;
+                };
+                if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
+                    return;
+                }
+                if let Ok(mut list) = pending.lock() {
+                    let pid = app.processIdentifier();
+                    if !list.iter().any(|(seen, _)| *seen == pid) {
+                        list.push((pid, Instant::now()));
+                    }
+                }
+            });
+            // SAFETY: the notification center is live and the block only touches the shared list.
+            let token = unsafe {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(NSWorkspaceWillLaunchApplicationNotification),
+                    None,
+                    Some(&queue),
+                    &handler,
+                )
+            };
+            vec![token]
+        });
         Senses {
             scroll_monitor,
+            pointer_monitor,
             scroll_delta,
             scrolls: scrolls(),
             clicks: clicks().map(Button::new),
@@ -576,7 +641,30 @@ impl Senses {
             volume_checked: now,
             loading: false,
             loading_checked: now,
+            launch_observers,
+            pending_launches,
         }
+    }
+
+    /// Whether an app is bouncing in the Dock.
+    ///
+    /// Only apps that just announced themselves as launching are checked, so
+    /// the expensive LaunchServices queries stay quiet while nothing launches.
+    fn launching(&mut self) -> bool {
+        // Some never say that they are done.
+        const AT_MOST: f64 = 15.0;
+        let Ok(mut pending) = self.pending_launches.lock() else { return false };
+        let now = Instant::now();
+        pending.retain(|&(pid, since)| {
+            if now.saturating_duration_since(since).as_secs_f64() > AT_MOST {
+                return false;
+            }
+            let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
+                return false;
+            };
+            app.activationPolicy() == NSApplicationActivationPolicy::Regular && !app.isFinishedLaunching()
+        });
+        !pending.is_empty()
     }
 
     pub fn read(&mut self) -> Signals {
@@ -609,7 +697,7 @@ impl Senses {
             self.scrolls = scrolls;
         }
         let key = media_key(self.key.swap(-1, Ordering::Relaxed) as isize);
-        if key.is_some() || now - self.volume_checked > Duration::from_millis(70) {
+        if key.is_some() || now - self.volume_checked > Duration::from_millis(200) {
             self.volume_checked = now;
             let next = volume();
             if let (Some((old_id, old)), Some((new_id, new))) = (self.volume, next)
@@ -630,9 +718,9 @@ impl Senses {
                 }
             }
         }
-        if now - self.loading_checked > Duration::from_millis(500) {
+        if now - self.loading_checked > Duration::from_millis(1000) {
             self.loading_checked = now;
-            self.loading = launching();
+            self.loading = self.launching();
         }
         signals.loading = self.loading;
         signals
@@ -641,9 +729,17 @@ impl Senses {
 
 impl Drop for Senses {
     fn drop(&mut self) {
-        if let Some(monitor) = self.scroll_monitor.take() {
+        for monitor in [self.scroll_monitor.take(), self.pointer_monitor.take()].into_iter().flatten() {
             // SAFETY: `monitor` is the exact token returned by `addGlobalMonitorForEventsMatchingMask_handler`.
             unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+        if !self.launch_observers.is_empty() {
+            let center = NSWorkspace::sharedWorkspace().notificationCenter();
+            for observer in self.launch_observers.drain(..) {
+                let any: &AnyObject = observer.as_ref();
+                // SAFETY: each token was returned by this center's addObserver method.
+                unsafe { center.removeObserver(any) };
+            }
         }
     }
 }

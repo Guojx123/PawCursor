@@ -57,7 +57,7 @@ pub(super) fn watch() -> Watch {
                     break;
                 }
                 last = sample;
-                thread::sleep(Duration::from_millis(75));
+                thread::sleep(Duration::from_millis(200));
             }
         }
         CoUninitialize();

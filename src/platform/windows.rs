@@ -487,6 +487,10 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, w: WPARAM, l: LPA
             let header = size_of::<RAWINPUTHEADER>() as u32;
             let read = GetRawInputData(l as HRAWINPUT, RID_INPUT, (&raw mut input).cast(), &mut size, header);
             if read != u32::MAX && input.header.dwType == RIM_TYPEMOUSE {
+                // Any mouse report (move, button or wheel) wakes the event loop
+                // early so a resting or sleeping pet reacts without waiting for
+                // its next slow frame; `wake` coalesces and rate-limits bursts.
+                super::wake();
                 let flags = u32::from(input.data.mouse.Anonymous.Anonymous.usButtonFlags);
                 if flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0 {
                     let raw = input.data.mouse.Anonymous.Anonymous.usButtonData as i16;
@@ -504,8 +508,9 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, w: WPARAM, l: LPA
     unsafe { DefWindowProcW(hwnd, message, w, l) }
 }
 
-/// Learns of the wheel, whichever window it turns. A hook would do it too, but
-/// the whole system's mouse would wait for it.
+/// Learns of the wheel and wakes the event loop on mouse reports, whichever
+/// window they are for. A hook would do it too, but the whole system's mouse
+/// would wait for it.
 fn watch_wheel() {
     // SAFETY: the class and the name live through the calls, and the window
     // belongs to this thread, which runs its messages until the process ends.

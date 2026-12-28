@@ -38,19 +38,35 @@ const NEST_HALF_SIZE: f32 = 72.0;
 const TOY_HALF_SIZE: f32 = 48.0;
 const TOY_ANCHOR: Vec2 = Vec2::new(48.0, 82.0);
 const CURSOR_CHECK: Duration = Duration::from_millis(120);
+/// How often to re-check the cursor shape while the pointer has not moved.
+const CURSOR_IDLE_CHECK: Duration = Duration::from_millis(1000);
 /// Scale factor applied smoothly when the pointer hovers a popup/context menu.
 const MENU_SCALE: f64 = 0.58;
-/// How often to check whether the pointer is over a popup menu.
-const MENU_CHECK: Duration = Duration::from_millis(16);
+/// How often to check for a popup menu while the pointer is moving or a button changed.
+const MENU_CHECK: Duration = Duration::from_millis(40);
+/// How often to check for a popup menu that appeared or vanished under a still pointer.
+const MENU_IDLE_CHECK: Duration = Duration::from_millis(2000);
+/// Frame rates while the pet is settled and nothing needs smooth motion.
+const SETTLING_FPS: f64 = 30.0;
+const IDLE_FPS: f64 = 15.0;
+const ASLEEP_FPS: f64 = 8.0;
 /// How often to check whether a fullscreen movie or game is active.
-const FULLSCREEN_CHECK: Duration = Duration::from_millis(350);
+const FULLSCREEN_CHECK: Duration = Duration::from_millis(1000);
 /// Other topmost windows, such as tooltips, come up over the cat.
 const ON_TOP_CHECK: Duration = Duration::from_millis(250);
+/// Automatic update checks happen at most this often (in seconds, across launches).
+const UPDATE_CHECK_INTERVAL: u64 = 24 * 60 * 60;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
 
 /// What to do otherwise than the saved settings say, for this run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
     pub follow: bool,
+    /// Stay on the desktop and play on its own instead of following the pointer.
+    pub roam: bool,
     pub size: Option<u32>,
     pub pet: Option<String>,
     /// Follow a made-up pointer, leaving the real one alone, and report how
@@ -67,6 +83,7 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--follow" => options.follow = true,
+                "--roam" => options.roam = true,
                 "--demo" => options.demo = true,
                 "--size" => {
                     let size = args.next().and_then(|s| size_from(s.trim_end_matches('%')));
@@ -93,11 +110,15 @@ impl Options {
             size: self.size.unwrap_or(saved.size),
             pet: self.pet.as_ref().unwrap_or(&saved.pet).clone(),
             replace: saved.replace && !self.follow && !self.demo,
+            roam: !self.follow && (self.roam || saved.roam),
+            // A saved hide carries over; demo runs stay visible on purpose.
+            hidden: saved.hidden && !self.demo,
             yarn: saved.yarn,
             sound: saved.sound,
             swipe_to_nest: saved.swipe_to_nest,
             hide_on_fullscreen: saved.hide_on_fullscreen,
             startup_animation: saved.startup_animation,
+            last_update_check: saved.last_update_check,
         }
     }
 }
@@ -323,20 +344,22 @@ impl App {
             platform::sync_autostart();
         }
         let saved = Settings::load();
+        let auto_check = interactive && unix_now().saturating_sub(saved.last_update_check) >= UPDATE_CHECK_INTERVAL;
         let settings = options.over(&saved);
         let pet = match pets::open(&settings.pet) {
             Err(e) if options.pet.is_some() => return Err(e),
             Err(_) => pets::open(settings::PET)?,
             Ok(pet) => pet,
         };
+        let shown = !settings.hidden;
         Ok(App {
             options,
             settings,
             saved,
             pet,
             pets: pets::Watch::new(pets::folder()),
-            updater: Updater::new(interactive),
-            shown: true,
+            updater: Updater::new(auto_check),
+            shown,
             fullscreen_paused: false,
             fullscreen_checked: now - FULLSCREEN_CHECK,
             started: now,
@@ -407,7 +430,11 @@ impl App {
             .map_or(60.0, |r| f64::from(r) / 1000.0);
         let mut cat = Cat::new((pointer / unit).as_vec2());
         cat.set_manner(self.pet.manner.clone());
-        let intro = (self.settings.startup_animation && !self.options.demo && self.options.seconds.is_none()).then(|| {
+        let intro = (self.settings.startup_animation
+            && self.shown
+            && !self.options.demo
+            && self.options.seconds.is_none())
+        .then(|| {
             let (disp_origin, disp_size) = display_rect(&cat_stage.window, pointer);
             let pixels = platform::pixels(&cat_stage.window);
             Intro::new(disp_origin, disp_size, scale, unit, pixels, NEST_HALF_SIZE)
@@ -510,11 +537,22 @@ impl App {
         if self.options.seconds.is_some_and(|s| (now - self.started).as_secs_f64() > s) {
             return None;
         }
+        // While hidden or paused, keep any pending wake pending so global mouse
+        // signals do not spin the loop; the first active frame clears it.
+        if self.shown && !self.fullscreen_paused {
+            platform::clear_wake();
+        }
         let pointer = self.pointer();
         let dt = (now - self.ticked).as_secs_f32();
         self.ticked = now;
         let mut nest_command = None;
-        if let Some(event) = self.updater.poll(now) {
+        let update_event = self.updater.poll(now);
+        if self.updater.took_auto_check() {
+            // Remember the automatic check so the next launches skip the network until tomorrow.
+            let stamp = unix_now();
+            self.set(|s| s.last_update_check = stamp);
+        }
+        if let Some(event) = update_event {
             match event {
                 UpdateEvent::Label { text, enabled, tooltip } => {
                     self.scene.as_ref()?.tray.set_update_status(&text, enabled, &tooltip);
@@ -524,8 +562,21 @@ impl App {
         }
         while let Some(command) = self.scene.as_ref()?.tray.next() {
             match command {
-                Command::Show(shown) => self.shown = shown,
+                Command::Show(shown) => {
+                    self.shown = shown;
+                    // Remember the choice so the next launch starts the same way.
+                    if self.settings.hidden != !shown {
+                        self.set(|s| s.hidden = !shown);
+                    }
+                }
                 Command::Replace(replace) => self.set(|s| s.replace = replace),
+                Command::Roam(roam) => {
+                    self.set(|s| s.roam = roam);
+                    if roam {
+                        // Entering desktop play leaves the cat bed.
+                        self.scene.as_ref()?.tray.set_resting(false);
+                    }
+                }
                 Command::Yarn(on) => self.set(|s| s.yarn = on),
                 Command::Sound(on) => self.set(|s| s.sound = on),
                 Command::Swipe(on) => self.set(|s| s.swipe_to_nest = on),
@@ -601,6 +652,9 @@ impl App {
             scene.toy_drawn = None;
             scene.over_menu = false;
             scene.menu_scale = 1.0;
+            // Showing again starts from a clean slate: a pointer that moved
+            // while the cat was hidden must not count toward a shake or swipe.
+            scene.shakes = ShakeDetector::default();
             if let Some(stage) = &mut scene.dot_stage {
                 stage.show(false);
             }
@@ -732,7 +786,9 @@ impl App {
 
         let prev_pointer = scene.pointer;
         if let Some(pointer) = pointer {
-            scene.scale = platform::scale_at(pointer);
+            // A roaming pet stays on the display it is on, whatever the pointer does.
+            let at_cat = scene.cat.screen().as_dvec2() * scene.unit;
+            scene.scale = platform::scale_at(if self.settings.roam { at_cat } else { pointer });
             scene.pointer = pointer;
         }
         let pointer_moved = scene.pointer != prev_pointer;
@@ -768,7 +824,9 @@ impl App {
         // Nest rest is explicit. Ordinary desktop clicks must never end it.
         if let Some(rest) = scene.cat.nest_request(nest_command, shake) {
             if rest {
-                scene.nest_screen = nest_corner(&scene.cat_stage.window, scene.pointer, scene.unit, scene.scale);
+                let anchor =
+                    if self.settings.roam { scene.cat.screen().as_dvec2() * scene.unit } else { scene.pointer };
+                scene.nest_screen = nest_corner(&scene.cat_stage.window, anchor, scene.unit, scene.scale);
                 scene.cat.go_to_nest((scene.nest_screen / scene.unit).as_vec2());
                 scene.nest_drawn = None;
                 scene.tray.set_resting(true);
@@ -789,8 +847,11 @@ impl App {
             shake: shake.filter(|&s| s != Shake::Nest),
         };
         scene.cat.yarn_enabled = self.settings.yarn;
-        let (bounds_min, bounds_max) = toy_bounds(&scene.cat_stage.window, scene.pointer, scene.unit, scene.scale);
+        let roam = self.settings.roam;
+        let anchor = if roam { scene.cat.screen().as_dvec2() * scene.unit } else { scene.pointer };
+        let (bounds_min, bounds_max) = toy_bounds(&scene.cat_stage.window, anchor, scene.unit, scene.scale);
         scene.cat.set_bounds(bounds_min, bounds_max);
+        scene.cat.set_roam(roam);
         scene.cat.update(dt, input);
         scene.sounds.update(&scene.cat, dt, input.volume.is_some(), self.settings.sound && !self.options.demo);
 
@@ -882,9 +943,13 @@ impl App {
 
         let buttons_changed = signals.buttons != scene.last_buttons;
         scene.last_buttons = signals.buttons;
-        if self.options.demo || scene.cat.is_resting_in_nest() {
+        let menu_due = if buttons_changed || pointer_moved { MENU_CHECK } else { MENU_IDLE_CHECK };
+        if self.options.demo || self.settings.roam || scene.cat.is_resting_in_nest() {
             scene.over_menu = false;
-        } else if buttons_changed || pointer_moved || now - scene.menu_checked >= MENU_CHECK {
+        } else if now - scene.menu_checked >= menu_due {
+            // Checking for a popup menu asks the WindowServer what is under the
+            // pointer, which is costly: poll slowly while the pointer rests,
+            // promptly while it moves or a button changes.
             scene.menu_checked = now;
             scene.over_menu = platform::over_menu(scene.pointer);
         }
@@ -898,21 +963,31 @@ impl App {
             1.0 / cat_fps
         } else {
             match scene.cat.activity() {
-                Activity::Moving | Activity::Settling => 1.0 / cat_fps,
-                Activity::Idle => 1.0 / 30.0,
-                Activity::Asleep => 1.0 / 12.0,
+                Activity::Moving => 1.0 / cat_fps,
+                Activity::Settling => 1.0 / cat_fps.min(SETTLING_FPS),
+                Activity::Idle => 1.0 / IDLE_FPS,
+                Activity::Asleep => 1.0 / ASLEEP_FPS,
             }
         };
         let since = (now - scene.drawn).as_secs_f64();
-        let fast_follow = pointer_moved && !scene.cat.is_resting_in_nest() && scene.cat.speed > 360.0;
+        // Track faster than the pose frame rate as soon as the cat is clearly on
+        // the move, not only at full gallop, so quick sweeps and their first
+        // frames land on the display's refresh grid instead of 60 Hz steps.
+        // A roaming pet strolls at 60 fps positions; only its sprints go faster.
+        let follow_floor = if self.settings.roam { 220.0 } else { 120.0 };
+        let fast_follow = (pointer_moved || self.settings.roam)
+            && !scene.cat.is_resting_in_nest()
+            && scene.cat.speed > follow_floor;
         let at_full = scene.cat.screen().as_dvec2() * scene.unit;
-        let at = if scene.cat.is_resting_in_nest() {
+        let at = if scene.cat.is_resting_in_nest() || self.settings.roam {
             at_full
         } else {
             scaled_cat_position(scene.pointer, at_full, scene.menu_scale)
         };
         let draw_unit = scene.unit * scene.menu_scale;
-        let redraw = since >= every || !scene.cat_stage.shown;
+        // A timer that fires a hair early must not push the pose to the next
+        // refresh (a skipped frame looks like a hitch during fast sweeps).
+        let redraw = since + 0.002 >= every || !scene.cat_stage.shown;
         // On high-refresh displays, move the last rendered pose between
         // animation frames. Also position before showing an occluded surface.
         if !scene.cat_stage.shown || (fast_follow && !redraw) {
@@ -942,14 +1017,18 @@ impl App {
         } else if nest_pending || toy_pending || (scene.nest_open > 0.005 && scene.nest_open < 0.995) {
             1.0 / cat_fps
         } else if scene.cat.activity() == Activity::Asleep {
-            1.0 / 30.0
+            // On macOS and Windows the mouse and button monitors wake the loop at
+            // once, so a sleeping pet can rest between its slow pose frames. Linux
+            // polls the pointer instead and keeps the old cadence.
+            if cfg!(any(target_os = "macos", windows)) { every } else { 1.0 / 30.0 }
         } else {
             let remaining = (every - (now - scene.drawn).as_secs_f64()).max(0.0);
             if remaining > 0.001 { remaining } else { every }
         };
 
-        let want_replace = self.settings.replace && !scene.cat.is_resting_in_nest();
-        scene.replace_arrow(want_replace, now);
+        // The arrow stays the user's own while the pet plays on the desktop by itself.
+        let want_replace = self.settings.replace && !self.settings.roam && !scene.cat.is_resting_in_nest();
+        scene.replace_arrow(want_replace, now, pointer_moved);
         if now - scene.on_top_checked > ON_TOP_CHECK {
             scene.on_top_checked = now;
             if scene.nest_stage.shown {
@@ -989,9 +1068,16 @@ fn scaled_cat_position(pointer: DVec2, cat_at: DVec2, scale: f64) -> DVec2 {
 }
 
 impl Scene {
-    fn replace_arrow(&mut self, replace: bool, now: Instant) {
-        if now - self.cursor_checked >= CURSOR_CHECK {
-            self.cursor_checked = now;
+    fn replace_arrow(&mut self, replace: bool, now: Instant, pointer_moved: bool) {
+        let due = if pointer_moved { CURSOR_CHECK } else { CURSOR_IDLE_CHECK };
+        // Without replacement the arrow is simply restored; that is cheap, so do it
+        // at once — and leave `cursor_checked` alone so turning replacement back
+        // on checks the cursor shape immediately instead of waiting a full second.
+        let check = !replace || now - self.cursor_checked >= due;
+        if check {
+            if replace {
+                self.cursor_checked = now;
+            }
             if let Some(side) = self.arrow.wants_point(self.scale).filter(|_| replace) {
                 let middle = Vec2::splat(side as f32 / 2.0);
                 if let Ok(mut pixels) = self.renderer.image(&Figure::dot(), middle, self.scale as f32, side) {
@@ -1133,6 +1219,11 @@ mod tests {
         );
         let options = Options { pet: Some("fox".into()), ..Default::default() };
         assert_eq!(options.over(&saved).pet, "fox");
+        let hidden = Settings { hidden: true, ..Default::default() };
+        assert!(Options::default().over(&hidden).hidden, "a saved hide survives a normal restart");
+        assert!(!Options { demo: true, ..Default::default() }.over(&hidden).hidden, "demo runs stay visible");
+        let checked = Settings { last_update_check: 1_700_000_000, ..Default::default() };
+        assert_eq!(Options::default().over(&checked).last_update_check, 1_700_000_000);
     }
 
     #[test]

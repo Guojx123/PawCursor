@@ -16,6 +16,12 @@ pub struct Settings {
     pub pet: String,
     /// Whether the cat takes the arrow's place or runs after it.
     pub replace: bool,
+    /// Desktop play mode: the pet stays on the desktop and plays on its own,
+    /// without following the pointer.
+    pub roam: bool,
+    /// Whether the pet was hidden with the tray item or the shortcut; kept so a
+    /// restart stays hidden until it is shown again.
+    pub hidden: bool,
     pub sound: bool,
     pub yarn: bool,
     pub swipe_to_nest: bool,
@@ -23,6 +29,9 @@ pub struct Settings {
     pub hide_on_fullscreen: bool,
     /// Play the startup peek-and-walk intro animation when launching the app.
     pub startup_animation: bool,
+    /// Unix seconds of the last automatic update check (0 = never), so the
+    /// program asks GitHub at most once a day instead of on every launch.
+    pub last_update_check: u64,
 }
 
 impl Default for Settings {
@@ -31,11 +40,14 @@ impl Default for Settings {
             size: 100,
             pet: PET.into(),
             replace: true,
+            roam: false,
+            hidden: false,
             sound: false,
             yarn: false,
             swipe_to_nest: false,
             hide_on_fullscreen: true,
             startup_animation: true,
+            last_update_check: 0,
         }
     }
 }
@@ -93,6 +105,11 @@ impl Settings {
                     settings.startup_animation = value.parse().unwrap_or(settings.startup_animation)
                 }
                 ("replace", value) => settings.replace = value.parse().unwrap_or(settings.replace),
+                ("roam", value) => settings.roam = value.parse().unwrap_or(settings.roam),
+                ("hidden", value) => settings.hidden = value.parse().unwrap_or(settings.hidden),
+                ("last_update_check", value) => {
+                    settings.last_update_check = value.parse().unwrap_or(settings.last_update_check)
+                }
                 _ => {}
             }
         }
@@ -101,15 +118,18 @@ impl Settings {
 
     fn text(&self) -> String {
         format!(
-            "size={}\ncat={}\nreplace={}\nsound={}\nswipe_to_nest={}\nyarn={}\nhide_on_fullscreen={}\nstartup_animation={}\n",
+            "size={}\ncat={}\nreplace={}\nroam={}\nhidden={}\nsound={}\nswipe_to_nest={}\nyarn={}\nhide_on_fullscreen={}\nstartup_animation={}\nlast_update_check={}\n",
             self.size,
             self.pet,
             self.replace,
+            self.roam,
+            self.hidden,
             self.sound,
             self.swipe_to_nest,
             self.yarn,
             self.hide_on_fullscreen,
-            self.startup_animation
+            self.startup_animation,
+            self.last_update_check
         )
     }
 }
@@ -124,11 +144,14 @@ mod tests {
             size: 160,
             pet: "小 虎".into(),
             replace: false,
+            roam: true,
+            hidden: true,
             sound: true,
             yarn: true,
             swipe_to_nest: true,
             hide_on_fullscreen: false,
             startup_animation: false,
+            last_update_check: 1_700_000_000,
         };
         assert_eq!(Settings::parse(&settings.text()), settings);
     }

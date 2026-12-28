@@ -40,6 +40,12 @@ pub const REACH: f32 = 36.0;
 const LEASH: f32 = 16.0;
 
 const MAX_SPEED: f32 = 4500.0;
+/// How close a roaming cat gets to its destination before settling there.
+const ROAM_REACH: f32 = 6.0;
+/// Screen-space margins, in cat units, that keep the whole figure on its display while roaming.
+const ROAM_SIDE: f32 = 80.0;
+const ROAM_TOP: f32 = 84.0;
+const ROAM_BOTTOM: f32 = 10.0;
 /// Ground distance traveled per stride at a walk and at a gallop.
 const STEP: [f32; 2] = [36.0, 82.0];
 /// Stride frequency bounds (cycles/sec): calm walk -> official fast walk (3.5 Hz) & gallop (4.8 Hz).
@@ -267,6 +273,14 @@ pub struct Cat {
     dice: u32,
     events: events::Events,
     nest: NestMode,
+    /// Desktop play mode: the cat ignores the pointer and wanders the screen on its own.
+    roam: bool,
+    /// Ground point the roaming cat is strolling to next.
+    roam_goal: Vec2,
+    /// Screen-space pace for the current roaming stroll (cat units per second).
+    roam_speed: f32,
+    /// Seconds left to linger at the current spot before roaming on.
+    roam_dwell: f32,
     manner: Arc<Manner>,
 }
 
@@ -377,6 +391,10 @@ impl Cat {
             dice: 0x9e37_79b9,
             events: Default::default(),
             nest: NestMode::Active,
+            roam: false,
+            roam_goal: at,
+            roam_speed: 90.0,
+            roam_dwell: 0.0,
             manner: Arc::default(),
         };
         cat.reset_micro_paws();
@@ -645,6 +663,94 @@ impl Cat {
         }
     }
 
+    /// Whether the pet is in desktop play mode: living on the desktop on its own
+    /// instead of following the pointer.
+    pub fn is_roaming(&self) -> bool {
+        self.roam
+    }
+
+    /// Turns desktop play mode on or off. Entering it wakes a pet in its bed and
+    /// sends it exploring; leaving it hands control straight back to the pointer.
+    pub fn set_roam(&mut self, roam: bool) {
+        if self.roam == roam {
+            return;
+        }
+        self.roam = roam;
+        self.dash = 0.0;
+        self.still = 0.0;
+        if roam {
+            if self.nest != NestMode::Active {
+                self.wake_from_nest();
+            }
+            self.rest_at = self.at;
+            self.roam_goal = self.at;
+            self.roam_dwell = 0.35;
+            self.wake = 0.0;
+        } else {
+            self.rest_at = self.pointer;
+            // Coming back from roaming, dash back to the pointer instead of
+            // letting the follow leash snap the cat across the screen in one frame.
+            let gap = self.pointer - self.at;
+            let screen = to_screen(gap, 0.0).length();
+            if screen > self.manner.motion.follow_distance {
+                self.dash = screen * 6.0;
+                self.way = gap.to_angle();
+            }
+        }
+    }
+
+    /// Picks a fresh place on the desktop to stroll to and how long to linger there.
+    fn roam_pick(&mut self) {
+        let Some((min, max)) = self.desk_bounds else {
+            self.roam_dwell = 0.4;
+            return;
+        };
+        let lo = vec2(min.x + ROAM_SIDE, min.y + ROAM_TOP);
+        let hi = vec2(max.x - ROAM_SIDE, max.y - ROAM_BOTTOM);
+        if hi.x <= lo.x || hi.y <= lo.y {
+            self.roam_dwell = 1.0;
+            return;
+        }
+        let here = self.screen();
+        let mut pick = vec2((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5);
+        for _ in 0..10 {
+            let p = vec2(mix(lo.x, hi.x, self.roll_dice()), mix(lo.y, hi.y, self.roll_dice()));
+            pick = p;
+            if p.distance(here) > 120.0 {
+                break;
+            }
+        }
+        self.roam_goal = to_ground(pick);
+        // Mostly a calm stroll, now and then a playful little trot (screen-space pace).
+        let trot = self.roll_dice() < 0.22;
+        self.roam_speed = mix(70.0, 115.0, self.roll_dice()) * if trot { 1.55 } else { 1.0 };
+        // Linger a little before roaming on, or longer enough to sit, lie down,
+        // stretch or doze off — resting keeps a desktop pet gentle on the battery.
+        let mood = self.roll_dice();
+        self.roam_dwell = if mood < 0.42 {
+            mix(2.0, 5.0, self.roll_dice())
+        } else if mood < 0.72 {
+            mix(6.0, 11.0, self.roll_dice())
+        } else if mood < 0.90 {
+            mix(15.0, 26.0, self.roll_dice())
+        } else {
+            mix(45.0, 65.0, self.roll_dice())
+        };
+        self.dash = 0.0;
+        self.still = 0.0;
+        self.way = (self.roam_goal - self.at).to_angle();
+    }
+
+    /// Dwells at the current spot and eventually picks the next place to explore.
+    fn roam_plan(&mut self, dt: f32) {
+        if (self.roam_goal - self.at).length() < ROAM_REACH + 1.0 {
+            self.roam_dwell -= dt;
+            if self.roam_dwell <= 0.0 {
+                self.roam_pick();
+            }
+        }
+    }
+
     /// Wakes the cat from its cat bed with a lively hop back toward the cursor.
     pub fn wake_from_nest(&mut self) {
         if self.nest == NestMode::Active {
@@ -657,7 +763,14 @@ impl Cat {
         self.still = 0.0;
         self.rest_at = self.pointer;
         self.wake = f32::from(self.native(Trigger::NestLeave));
-        self.start_dash();
+        if self.roam {
+            // The roaming pet wakes in place and soon picks a spot of its own.
+            self.dash = 0.0;
+            self.roam_goal = self.at;
+            self.roam_dwell = 0.35;
+        } else {
+            self.start_dash();
+        }
         self.run_hold = 0.0;
         if !self.native(Trigger::NestLeave) {
             return;
@@ -870,13 +983,30 @@ impl Cat {
             return;
         }
 
+        // In desktop play mode the pointer no longer commands the pet: clicks,
+        // scrolls and shakes that would swat at or roll for the cursor are ignored.
+        let input = if self.roam { Input { buttons: [false; 3], scroll: 0.0, shake: None, ..input } } else { input };
+
         self.track(gone, dt);
+        // Remember the rest state before roam_plan can reset `still` for a new stroll.
+        let was_asleep = self.lie > 0.5 && self.resting();
+        if self.roam {
+            self.roam_plan(dt);
+        }
 
         let scrolled_now = input.scroll.abs() > 1e-3;
-        let moved = to_screen(gone, 0.0).length() > 0.2;
+        let walking = self.roam && (self.roam_goal - self.at).length() > ROAM_REACH + 0.5;
+        let moved = if self.roam { walking } else { to_screen(gone, 0.0).length() > 0.2 };
         let active = input.buttons.contains(&true) || scrolled_now || input.volume.is_some();
-        let was_asleep = self.lie > 0.5 && self.resting();
-        if active && !moved && !scrolled_now {
+        if self.roam {
+            if active && !moved && !scrolled_now {
+                self.still = self.still.min(1.3).min(self.manner.habits.sit_after - 0.1);
+            } else if active || moved {
+                self.still = 0.0;
+            } else {
+                self.still += dt;
+            }
+        } else if active && !moved && !scrolled_now {
             // A stationary click should not undo a completed turn to the viewer.
             self.still = self.still.min(1.3).min(self.manner.habits.sit_after - 0.1);
         } else if active {
@@ -890,14 +1020,16 @@ impl Cat {
             self.still += dt;
         }
         if !self.resting() {
-            self.rest_at = pointer;
+            self.rest_at = if self.roam { self.at } else { pointer };
         }
 
-        self.wake = (self.wake - dt * if self.pace > 220.0 { 3.8 } else { 1.8 }).max(0.0);
+        // Pointer speed only matters when the pointer is actually steering the pet.
+        let rush = if self.roam { self.speed } else { self.pace };
+        self.wake = (self.wake - dt * if rush > 220.0 { 3.8 } else { 1.8 }).max(0.0);
         if was_asleep && !self.resting() && self.native(Trigger::Wake) {
             self.wake = 1.0;
         }
-        if matches!(self.act, Some((Act::Stretch, _))) && (active || self.pace > 20.0) {
+        if matches!(self.act, Some((Act::Stretch, _))) && (active || rush > 20.0) {
             self.end_act();
         }
         let prev_left = self.held[0];
@@ -905,10 +1037,12 @@ impl Cat {
         self.update_yarn(dt, input, prev_left);
         if self.chasing_yarn() {
             self.still = self.still.min(0.2);
-            self.rest_at = self.pointer;
+            self.rest_at = if self.roam { self.at } else { self.pointer };
         }
+        let before_at = self.at;
         self.follow(dt);
         self.interact_yarn();
+        let own_gone = if self.roam { self.at - before_at } else { gone };
 
         let rest = |after: f32| if self.still > after { 1.0 } else { 0.0 };
         let habits = &self.manner.habits;
@@ -921,7 +1055,7 @@ impl Cat {
         self.lie = ease(self.lie, lie, if lie == 0.0 { up } else { 3.0 }, dt);
         self.sleep = ease(self.sleep, sleep, if sleep == 0.0 { 10.0 } else { 1.1 }, dt);
         self.loading = ease(self.loading, f32::from(input.loading && self.native(Trigger::Loading)), 10.0, dt);
-        self.transitions(gone, dt);
+        self.transitions(own_gone, dt);
 
         self.blink = self.blinking();
         self.twitch = self.twitching(dt);
@@ -930,7 +1064,7 @@ impl Cat {
         self.mouth = self.opens_mouth();
 
         let goal = self.wanted();
-        let urgency = smooth(120.0, 900.0, self.pace.max(self.speed));
+        let urgency = smooth(120.0, 900.0, self.speed.max(if self.roam { 0.0 } else { self.pace }));
         let haste = if matches!(self.act, Some((Act::Paw(_), _))) {
             2.6
         } else if self.custom().is_some() {
@@ -1073,8 +1207,9 @@ impl Cat {
         let delta = wrap(aim.to_angle() - self.heading - self.spin);
         // Looking straight back is ambiguous. Let the eyes lead along the committed arc.
         let bearing = if delta.abs() > 2.55 && self.turn_side != 0.0 { self.turn_side * delta.abs() } else { delta };
+        let pace = if self.roam { self.speed } else { self.pace };
         let lead_turn = smooth(1.0, 3.0, self.yaw_rate.abs())
-            * (1.0 - smooth(100.0, 180.0, self.pace))
+            * (1.0 - smooth(100.0, 180.0, pace))
             * (1.0 - smooth(0.02, 0.14, self.still));
         let anticipation = -self.yaw_rate.signum() * wrap(self.way - self.heading).abs().min(0.85);
         let dot_yaw = mix(-bearing.clamp(-0.85, 0.85), anticipation, lead_turn);
@@ -1158,7 +1293,7 @@ impl Cat {
         // Walk & run/fly/hop with speed-driven stride stretch (1.3x..1.55x) and hysteresis.
         let moving = self.moving();
         if moving > 0.001 {
-            let eff_speed = self.speed.max(self.pace * 0.65);
+            let eff_speed = if self.roam { self.speed } else { self.speed.max(self.pace * 0.65) };
             let walk_stretch = mix(0.84, 1.55, smooth(25.0, 260.0, eff_speed));
             let run_stretch = mix(1.00, 1.42, smooth(160.0, 720.0, eff_speed));
             let (walk_pose, run_pose) = match self.manner.habits.gait {
@@ -1320,7 +1455,8 @@ impl Cat {
             pose.ear_splay = [-0.12 * rise; 2];
             pose.chest.y += 5.0 * rise;
             pose.head.y += 7.0 * rise;
-            Channel::Jump.add(&mut pose, rise * smooth(120.0, 350.0, self.pace) * 7.0);
+            let pace = if self.roam { self.speed } else { self.pace };
+            Channel::Jump.add(&mut pose, rise * smooth(120.0, 350.0, pace) * 7.0);
         }
         // Periodic stretch while sitting.
         if let Some((Act::Stretch, t)) = self.act {
@@ -1742,7 +1878,8 @@ impl Cat {
             }
             let done = t >= act.seconds(&self.manner);
             let can_be_left = act != Act::Fall && act != Act::Stretch && self.stays();
-            let left_behind = can_be_left && self.pointer.distance(self.at) > 260.0 && self.pace < 200.0;
+            let left_behind =
+                can_be_left && !self.roam && self.pointer.distance(self.at) > 260.0 && self.pace < 200.0;
             let stirred = self.custom().is_some_and(|a| !self.rests_as(a.on));
             if done
                 && !left_behind
@@ -1800,8 +1937,9 @@ impl Cat {
         let hi = mix(HZ_MAX[0], HZ_MAX[1], self.run_blend);
         // Couple animation speed directly to both cat speed and pointer velocity
         // so fast sweeps & drags visibly accelerate the legs right away.
-        let drive = self.speed.max(self.pace * 0.72);
-        let boost = 1.0 + 0.35 * smooth(240.0, 1100.0, self.pace);
+        // A roaming pet answers to its own pace only.
+        let drive = self.speed.max(if self.roam { 0.0 } else { self.pace * 0.72 });
+        let boost = if self.roam { 1.0 } else { 1.0 + 0.35 * smooth(240.0, 1100.0, self.pace) };
         ((drive / step) * boost).clamp(lo, hi) * self.manner.motion.stride_rate
     }
 
