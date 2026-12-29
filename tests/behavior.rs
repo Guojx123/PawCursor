@@ -14,7 +14,7 @@ fn predicts_missed_idle_and_exercises_real_schedule() {
     let p = rig("[[actions]]\non='sitting'\nseconds=1\nevery=[8,20]\nsay='HI'");
     assert!(p.manner.warnings()[0].contains("unreachable"));
     assert!(!simulate(&p, "idle").unwrap().contains("sitting"));
-    for name in ["rabbit", "shiba", "lihua-classic", "lihua-silver", "lihua-socks"] {
+    for name in ["rabbit", "shiba", "lihua-classic", "lihua-silver", "lihua-socks", "british-shorthair"] {
         let p = Pet::open(std::path::Path::new("examples/pets").join(name).as_path()).unwrap();
         assert!(p.manner.warnings().is_empty(), "{name}");
         let log = simulate(&p, "idle").unwrap();

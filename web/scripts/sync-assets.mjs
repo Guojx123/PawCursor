@@ -116,6 +116,14 @@ const seedDefs = [
     descriptionZh: '在草丛边好奇寻踪的小狐狸，右键压低前身嗅探，站立时偶尔抬头嗅风。',
     descriptionEn: 'A curious meadow fox that sniffs on right-click and checks the wind while standing.',
   },
+  {
+    id: 'british-shorthair',
+    file: path.join(repoDir, 'examples', 'pets', 'british-shorthair', 'pet.toml'),
+    builtin: false,
+    createdAt: '2026-12-29T10:00:00Z',
+    descriptionZh: '银灰色英短幼猫，橄榄金色大圆眼、柔和银灰虎斑纹、白口鼻和白爪子，圆脸圆耳爱打滚。',
+    descriptionEn: 'Chubby silver-grey British Shorthair kitten with round olive-gold eyes, soft silver tabby stripes and white paws.',
+  },
 ];
 
 // Read the same metadata as Creator Studio. Only built-ins may use reserved IDs.

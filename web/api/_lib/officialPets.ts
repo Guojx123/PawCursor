@@ -12,7 +12,8 @@ const OFFICIAL_PET_IDS = new Set<string>([
   "penguin",
   "bluebird",
   "slime",
-  "meadow-fox"
+  "meadow-fox",
+  "british-shorthair"
 ]);
 
 export function isOfficialPetId(id: string): boolean {

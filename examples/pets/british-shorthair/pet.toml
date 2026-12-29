@@ -1,0 +1,354 @@
+format = 1
+name = "灰色英短"
+author = "Cat Cursor"
+description = "Chubby silver-grey British Shorthair kitten with round olive-gold eyes, soft silver tabby stripes, white muzzle and paws."
+voice = "MEW~"
+
+[colors]
+fur = "#D6DCE1"
+head = "#DCE1E6"
+body = "#CFD6DD"
+front_legs = "#D9DFE4"
+back_legs = "#D4DAE0"
+ears = "#C9D0D7"
+paws = "#EEF1F3"
+tail = "#B6BEC7"
+tail_tip = "#8A939D"
+stripe = "#98A2AD"
+line = "#66717D"
+eye = "#C4BE5E"
+pupil = "#1A1A16"
+lid = "#4C5258"
+mouth = "#7E4747"
+ear_inner = "#E4BFBF"
+
+[shape]
+head_width = 1.28
+head_height = 1.06
+head_depth = 1.06
+hips = 1.1
+belly = 1.12
+chest = 1.12
+leg_length = 0.78
+leg_width = 1.42
+
+[ears]
+shape = "round"
+length = 0.95
+width = 1.2
+
+[tail]
+length = 0.68
+radius = [5.8, 5.8, 5.2]
+
+[eyes]
+size = 1.32
+spread = 1.1
+up = 0
+
+[mouth]
+size = 0.85
+forward = 11
+up = -3
+
+[motion]
+inertia = 0.9
+bounce = 1.25
+turn_speed = 0.95
+reaction_speed = 1.0
+stride_rate = 1.0
+follow_distance = 34
+
+[idle]
+breathing = 1.25
+ear_twitch = 1.1
+tail_sway = 1.0
+sway = 1.0
+breath_rate = 0.95
+blink_interval = [1.6, 4.0]
+
+[habits]
+sit_after = 6
+lie_after = 14
+sleep_after = 36
+
+[nest]
+style = "cushion"
+outer = "#5C6B7E"
+inner = "#EFE2CC"
+accent = "#C4BE5E"
+badge = "heart"
+
+[poses.stand]
+tail_lift = 22
+tail_curl_up = 68
+
+[poses.lie]
+ear_back = 15
+
+[poses.sleep]
+ear_back = 35
+
+# Plush white round muzzle.
+[[parts]]
+on = "head"
+from = [0, -6.2, 11]
+to = [0, -6, 15.5]
+radius = 8.2
+radius_to = 6.4
+color = "#F2F4F6"
+
+# Terracotta pink nose.
+[[parts]]
+on = "head"
+from = [-1, -3.5, 21.3]
+to = [1, -3.5, 21.3]
+radius = 1.7
+color = "#C4877C"
+
+# Tiny kitten smile.
+[[parts]]
+on = "head"
+from = [0, -4.9, 21.5]
+to = [0, -6.6, 21.9]
+radius = 0.5
+color = "#6E6A6C"
+
+[[parts]]
+on = "head"
+from = [0, -6.6, 21.9]
+to = [2.6, -7.8, 21.3]
+radius = 0.5
+color = "#6E6A6C"
+mirror = true
+
+[[parts]]
+on = "head"
+from = [2.6, -7.8, 21.3]
+to = [4.4, -7, 20]
+radius = 0.5
+radius_to = 0.4
+color = "#6E6A6C"
+mirror = true
+
+# Soft white cheeks and chin.
+[[marks]]
+on = "head"
+shape = "oval"
+at = [46, -16]
+size = [8, 6.5]
+color = "#EFF2F4"
+opacity = 0.85
+mirror = true
+
+[[marks]]
+on = "head"
+shape = "oval"
+at = [0, -22]
+size = [8.5, 5.6]
+color = "#F0F3F5"
+opacity = 0.92
+
+# Rosy kitten blush on the cheeks.
+[[marks]]
+on = "head"
+shape = "oval"
+at = [46, -12]
+size = [6.5, 3.8]
+color = "#F2A7AE"
+opacity = 0.55
+mirror = true
+
+# White whisker pads.
+[[marks]]
+on = "head"
+shape = "oval"
+at = [15, -18]
+size = [6.0, 4.2]
+color = "#F0F3F5"
+opacity = 0.92
+mirror = true
+
+# White chest bib and belly.
+[[marks]]
+on = "body"
+shape = "oval"
+at = [1.3, 180]
+size = [13, 11]
+color = "#EEF1F3"
+opacity = 0.92
+
+[[marks]]
+on = "body"
+shape = "oval"
+at = [0.68, 180]
+size = [16.5, 9]
+color = "#EEF1F3"
+opacity = 0.88
+
+# 左键：左前爪厚墩墩地慢半拍拍一下
+[[actions]]
+on = "left_click"
+seconds = 0.62
+effect = "burst"
+
+[actions.tracks]
+squash = [[0, 0], [0.16, -0.14], [0.36, 0.1], [0.56, -0.12], [1, 0]]
+jump = [[0, 0], [0.16, -1], [0.34, 8], [0.52, 0], [1, 0]]
+reach_left = [[0, 0], [0.18, 0], [0.46, 1, "hit"], [0.72, 0.85], [1, 0]]
+head_roll = [[0, 0], [0.3, 10], [0.55, 12], [1, 0]]
+tail_side = [[0, 0], [0.25, 24], [0.6, -18], [1, 0]]
+ear_out = [[0, 0], [0.3, 14], [0.7, 10], [1, 0]]
+eye_open = [[0, 0], [0.2, 0.15], [0.6, 0.1], [1, 0]]
+
+# 双击：欢快地连拍两下，冒出小爱心
+[[actions]]
+on = "double_click"
+seconds = 0.7
+effect = "hearts"
+
+[actions.tracks]
+squash = [[0, 0], [0.14, -0.16], [0.32, 0.12], [0.5, -0.12], [0.68, 0.08], [0.84, -0.1], [1, 0]]
+jump = [[0, 0], [0.14, -1], [0.34, 10], [0.5, 0], [0.66, 7], [0.82, 0], [1, 0]]
+reach_left = [[0, 0], [0.14, 0], [0.34, 1, "hit"], [0.5, 0.2], [0.68, 0.85], [1, 0]]
+reach_right = [[0, 0], [0.32, 0], [0.52, 1, "hit"], [0.72, 0.5], [1, 0]]
+eye_happy = [[0, 0], [0.34, 1], [0.9, 1], [1, 0]]
+ear_out = [[0, 0], [0.2, 16], [0.6, 12], [0.8, 16], [1, 0]]
+tail_side = [[0, 0], [0.2, 28], [0.5, -28], [0.8, 20], [1, 0]]
+
+# 右键：歪头抬右爪，奶声奶气轻喵一声
+[[actions]]
+on = "right_click"
+seconds = 0.86
+say = "MEW~"
+
+[actions.tracks]
+mouth = [[0, 0], [0.18, 1], [0.56, 0.85], [0.82, 0], [1, 0]]
+head_pitch = [[0, 0], [0.22, -18], [0.62, -14], [1, 0]]
+head_roll = [[0, 0], [0.24, 20], [0.68, 16], [1, 0]]
+chest_y = [[0, 0], [0.22, 5], [0.62, 4], [1, 0]]
+head_y = [[0, 0], [0.22, 6], [0.62, 5], [1, 0]]
+front_right_y = [[0, 0], [0.25, 16], [0.6, 14], [1, 0]]
+front_right_z = [[0, 0], [0.25, 8], [0.6, 7], [1, 0]]
+ear_out_right = [[0, 0], [0.28, 26], [0.66, 20], [1, 0]]
+tail_lift = [[0, 0], [0.3, 28], [0.72, 24], [1, 0]]
+eye_happy = [[0, 0], [0.66, 0], [0.8, 1], [0.94, 1], [1, 0]]
+
+# 中键：圆滚滚蓄力，双爪一起腾空扑
+[[actions]]
+on = "middle_click"
+seconds = 0.88
+effect = "stars"
+
+[actions.tracks]
+squash = [[0, 0], [0.18, -0.2], [0.4, 0.16], [0.68, -0.15], [0.84, 0.06], [1, 0]]
+jump = [[0, 0], [0.18, -1], [0.42, 20], [0.68, 0], [1, 0]]
+reach_left = [[0, 0], [0.2, 0], [0.44, 1, "hit"], [0.72, 0.75], [1, 0]]
+reach_right = [[0, 0], [0.2, 0], [0.44, 1, "hit"], [0.72, 0.75], [1, 0]]
+ear_out = [[0, 0], [0.2, 12], [0.44, -12], [0.75, 16], [1, 0]]
+eye_happy = [[0, 0], [0.44, 1], [0.84, 1], [1, 0]]
+tail_lift = [[0, 0], [0.24, 38], [0.7, 30], [1, 0]]
+head_pitch = [[0, 0], [0.2, 6], [0.46, -14], [0.76, 0], [1, 0]]
+
+# 轻摇抚摸：开心摊平打滚，呼噜冒爱心
+[[actions]]
+on = "shake"
+seconds = 1.5
+effect = "hearts"
+
+[actions.tracks]
+squash = [[0, 0], [0.12, -0.16], [0.28, 0.08], [0.82, -0.16], [1, 0]]
+jump = [[0, 0], [0.12, -1], [0.42, 9], [0.8, 0], [1, 0]]
+roll = [[0, 0], [0.14, 0], [0.82, 360], [1, 360]]
+eye_happy = [[0, 0], [0.1, 1], [0.9, 1], [1, 0]]
+ear_out = [[0, 0], [0.25, 24], [0.78, 24], [1, 0]]
+tail_side = [[0, 0], [0.3, 30], [0.7, -30], [1, 0]]
+
+# 站立发呆：好奇歪头打量四周，尾巴慢悠悠扫地
+[[actions]]
+on = "standing"
+seconds = 1.7
+every = [2.0, 3.4]
+
+[actions.tracks]
+head_yaw = [[0, 0], [0.2, 26], [0.44, 22], [0.62, -26], [0.84, -22], [1, 0]]
+head_roll = [[0, 0], [0.22, 16], [0.45, 14], [0.66, -16], [0.88, -14], [1, 0]]
+look_x = [[0, 0], [0.2, 0.8], [0.44, 0.8], [0.62, -0.8], [0.84, -0.8], [1, 0]]
+ear_out_left = [[0, 0], [0.16, 18], [0.42, 14], [0.55, 0], [1, 0]]
+ear_out_right = [[0, 0], [0.46, 0], [0.62, 18], [0.86, 14], [1, 0]]
+tail_side = [[0, 0], [0.24, 34], [0.54, -34], [0.82, 22], [1, 0]]
+tail_curl_side = [[0, 0], [0.3, 44], [0.6, -44], [0.86, 28], [1, 0]]
+squash = [[0, 0], [0.3, 0.03], [0.7, -0.03], [1, 0]]
+front_left_y = [[0, 0], [0.2, 0], [0.36, 14], [0.5, 20], [0.64, 12], [0.8, 18], [1, 0]]
+front_left_z = [[0, 0], [0.2, 0], [0.36, 8], [0.8, 8], [1, 0]]
+
+# 坐着休息：慢吞吞舔爪洗脸
+[[actions]]
+on = "sitting"
+seconds = 3.2
+every = [1.8, 3.2]
+
+[actions.tracks]
+front_left_y = [[0, 0], [0.12, 34], [0.26, 25], [0.4, 36], [0.54, 25], [0.68, 35], [0.84, 28], [1, 0]]
+front_right_y = [[0, 0], [0.12, 32], [0.26, 36], [0.4, 25], [0.54, 36], [0.68, 25], [0.84, 33], [1, 0]]
+front_left_z = [[0, 0], [0.12, 13], [0.86, 13], [1, 0]]
+front_right_z = [[0, 0], [0.12, 12], [0.86, 12], [1, 0]]
+head_pitch = [[0, 0], [0.12, 18], [0.86, 18], [1, 0]]
+head_roll = [[0, 0], [0.26, 8], [0.54, -8], [0.78, 6], [1, 0]]
+eye_open = [[0, 0], [0.12, -0.9], [0.86, -0.9], [1, 0]]
+ear_back = [[0, 0], [0.15, 24], [0.5, 32], [0.86, 22], [1, 0]]
+
+# 坐着讨摸摸：举起两只小爪爪拜拜，笑眼弯弯
+[[actions]]
+on = "sitting"
+seconds = 2.6
+every = [1.8, 3.2]
+
+[actions.tracks]
+chest_y = [[0, 0], [0.18, 8], [0.82, 8], [1, 0]]
+head_y = [[0, 0], [0.18, 10], [0.82, 10], [1, 0]]
+head_roll = [[0, 0], [0.24, 16], [0.5, 16], [0.62, -16], [0.84, -16], [1, 0]]
+front_left_y = [[0, 0], [0.18, 30], [0.34, 22], [0.5, 32], [0.66, 22], [0.82, 30], [1, 0]]
+front_right_y = [[0, 0], [0.18, 22], [0.34, 32], [0.5, 22], [0.66, 32], [0.82, 26], [1, 0]]
+front_left_z = [[0, 0], [0.18, 10], [0.82, 10], [1, 0]]
+front_right_z = [[0, 0], [0.18, 10], [0.82, 10], [1, 0]]
+eye_happy = [[0, 0], [0.2, 1], [0.82, 1], [1, 0]]
+ear_out = [[0, 0], [0.3, 14], [0.7, 14], [1, 0]]
+
+# 趴着休息：慢眨眼，尾巴尖轻拍地板
+[[actions]]
+on = "lying"
+seconds = 2.4
+every = [10, 18]
+
+[actions.tracks]
+eye_open = [[0, 0], [0.22, -0.9], [0.62, -0.9], [0.84, 0], [1, 0]]
+head_roll = [[0, 0], [0.28, 8], [0.68, 8], [1, 0]]
+tail_side = [[0, 0], [0.2, 22], [0.5, -22], [0.8, 14], [1, 0]]
+tail_lift = [[0, 0], [0.25, 8], [0.6, 4], [1, 0]]
+ear_out_right = [[0, 0], [0.4, 0], [0.56, 16], [0.74, 0], [1, 0]]
+
+# 睡着时偷偷踩奶
+[[actions]]
+on = "sleeping"
+seconds = 2.0
+every = [16, 30]
+
+[actions.tracks]
+front_left_y = [[0, 0], [0.15, 10], [0.3, 4], [0.45, 10], [0.6, 4], [0.75, 10], [0.9, 4], [1, 0]]
+front_right_y = [[0, 0], [0.15, 4], [0.3, 10], [0.45, 4], [0.6, 10], [0.75, 4], [0.9, 9], [1, 0]]
+front_left_z = [[0, 0], [0.15, 6], [0.85, 6], [1, 0]]
+front_right_z = [[0, 0], [0.15, 6], [0.85, 6], [1, 0]]
+ear_out = [[0, 0], [0.3, 10], [0.7, 10], [1, 0]]
+tail_side = [[0, 0], [0.3, 12], [0.7, -12], [1, 0]]
+
+# 奔跑：短腿小碎步，耳朵后贴，尾巴横摆
+[[actions]]
+on = "run"
+
+[actions.tracks]
+ear_back = [[0, 18], [0.5, 28], [1, 18]]
+tail_lift = [[0, -8], [0.5, -2], [1, -8]]
+tail_side = [[0, -10], [0.5, 10], [1, -10]]
+eye_open = [[0, -0.1], [0.5, -0.04], [1, -0.1]]
+squash = [[0, 0.02], [0.5, 0.05], [1, 0.02]]
