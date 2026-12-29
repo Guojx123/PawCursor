@@ -66,11 +66,11 @@ jobs:
       - name: Check all targets
         shell: bash
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings -C target-feature=+crt-static
         run: cargo check --locked --all-targets --no-default-features --features win7 --target x86_64-pc-windows-msvc
 
       - name: Run tests
         shell: bash
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings -C target-feature=+crt-static
         run: cargo test --locked --no-default-features --features win7 --target x86_64-pc-windows-msvc

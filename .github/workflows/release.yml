@@ -186,13 +186,13 @@ jobs:
       - name: Run tests
         shell: bash
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings -C target-feature=+crt-static
         run: cargo test --locked --no-default-features --features win7 --target x86_64-pc-windows-msvc
 
       - name: Build Windows 7 binary
         shell: bash
         env:
-          RUSTFLAGS: -D warnings
+          RUSTFLAGS: -D warnings -C target-feature=+crt-static
         run: cargo build --release --locked --no-default-features --features win7 --target x86_64-pc-windows-msvc
 
       - name: Package Windows 7 executable

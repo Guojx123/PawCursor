@@ -169,8 +169,11 @@ cargo run --example sheet -- --nest-styles target/nest_styles.png             # 
 ```sh
 rustup toolchain install 1.77.2
 rustup target add x86_64-pc-windows-msvc --toolchain 1.77.2
-cargo +1.77.2 build --release --locked --no-default-features --features win7 --target x86_64-pc-windows-msvc
+RUSTFLAGS="-C target-feature=+crt-static" \
+  cargo +1.77.2 build --release --locked --no-default-features --features win7 --target x86_64-pc-windows-msvc
 ```
+
+  兼容版静态链接 C 运行库（`+crt-static`），不依赖 `VCRUNTIME140.dll` / Universal CRT 更新，干净的 Windows 7 SP1 也能直接运行。
 
   产物为 `target/x86_64-pc-windows-msvc/release/cat-cursor.exe`，重命名为 `PawCursor-windows-win7-x86_64.exe` 即可分发。GitHub Actions 的 Release 工作流会额外产出 `PawCursor-windows-win7-x86_64.exe`，`ci.yml` 也会用 Rust 1.77.2 检查该特性。
 
