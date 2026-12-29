@@ -47,14 +47,15 @@ pub(super) fn watch() -> Watch {
                         muted: volume.GetMute().ok().map(|v| v.as_bool()),
                     })
                 })();
-                if sample.is_none_or(|s| s.level.is_none() && s.muted.is_none()) {
+                if sample.map_or(true, |s| s.level.is_none() && s.muted.is_none()) {
                     endpoint = None;
                 }
-                if let (Some(current), Some(previous)) = (sample, last)
-                    && let Some(event) = current.changed_from(previous)
-                    && matches!(tx.try_send(event), Err(TrySendError::Disconnected(_)))
-                {
-                    break;
+                if let (Some(current), Some(previous)) = (sample, last) {
+                    if let Some(event) = current.changed_from(previous) {
+                        if matches!(tx.try_send(event), Err(TrySendError::Disconnected(_))) {
+                            break;
+                        }
+                    }
                 }
                 last = sample;
                 thread::sleep(Duration::from_millis(200));

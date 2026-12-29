@@ -700,21 +700,21 @@ impl Senses {
         if key.is_some() || now - self.volume_checked > Duration::from_millis(200) {
             self.volume_checked = now;
             let next = volume();
-            if let (Some((old_id, old)), Some((new_id, new))) = (self.volume, next)
-                && old_id == new_id
-            {
-                signals.volume = new.changed_from(old);
+            if let (Some((old_id, old)), Some((new_id, new))) = (self.volume, next) {
+                if old_id == new_id {
+                    signals.volume = new.changed_from(old);
+                }
             }
             self.volume = next;
-            if signals.volume.is_none()
-                && let Some(change) = key
-            {
-                // Only fall back to the key when the associated control is unavailable.
-                let output = next.map(|(_, o)| o).unwrap_or_default();
-                if (change == Change::ToggleMute && output.muted.is_none())
-                    || (change != Change::ToggleMute && output.level.is_none())
-                {
-                    signals.volume = Some(Volume::key(change));
+            if signals.volume.is_none() {
+                if let Some(change) = key {
+                    // Only fall back to the key when the associated control is unavailable.
+                    let output = next.map(|(_, o)| o).unwrap_or_default();
+                    if (change == Change::ToggleMute && output.muted.is_none())
+                        || (change != Change::ToggleMute && output.level.is_none())
+                    {
+                        signals.volume = Some(Volume::key(change));
+                    }
                 }
             }
         }
@@ -835,7 +835,7 @@ fn visible() -> bool {
         symbol(c"CGCursorIsVisible").map(|f| unsafe { std::mem::transmute::<*mut c_void, IsVisible>(f) })
     });
     // SAFETY: as above.
-    function.is_none_or(|f| unsafe { f() } != 0)
+    function.map_or(true, |f| unsafe { f() } != 0)
 }
 
 fn cursor_geom(cursor: &NSCursor) -> (i64, i64, i64, i64) {
@@ -883,8 +883,8 @@ impl Arrow {
             return false;
         }
         let own = *self.own.get_or_insert_with(|| signature(&NSCursor::arrowCursor()));
-        #[expect(deprecated, reason = "nothing else tells what other apps set")]
-        NSCursor::currentSystemCursor().is_none_or(|c| {
+        #[allow(deprecated)]
+        NSCursor::currentSystemCursor().map_or(true, |c| {
             // Skip expensive TIFF encoding whenever hotspot/size already rule out the arrow cursor.
             let geom = cursor_geom(&c);
             geom == (own.0, own.1, own.2, own.3) && c.image().TIFFRepresentation().map_or(0, |d| d.length()) == own.4
@@ -981,9 +981,9 @@ fn popup_menu_layer_and_bounds_match_context_menus() {
     // and verify that `kCGWindowLayer` / `kCGWindowBounds` actually decode from system windows.
     assert!(!over_menu(dvec2(-10_000.0, -10_000.0)));
     let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    if let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID)
-        && list.count() > 0
-    {
+    if let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) {
+        if list.count() > 0 {
+
         let mut decoded = 0;
         for i in 0..list.count() {
             let dict_ptr = unsafe { list.value_at_index(i) };
@@ -1010,6 +1010,7 @@ fn popup_menu_layer_and_bounds_match_context_menus() {
             }
         }
         assert!(decoded > 0, "expected to decode at least one CoreGraphics window entry");
+        }
     }
 }
 

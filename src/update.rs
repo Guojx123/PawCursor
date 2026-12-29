@@ -247,6 +247,9 @@ fn expected_asset_name(os: &str, arch: &str, is_appimage: bool) -> Option<&'stat
     match (os, arch, is_appimage) {
         ("macos", "aarch64", _) => Some("PawCursor-macos-arm64.dmg"),
         ("macos", "x86_64", _) => Some("PawCursor-macos-x86_64.dmg"),
+        ("windows", "x86_64", _) if cfg!(all(windows, feature = "win7")) => {
+            Some("PawCursor-windows-win7-x86_64.exe")
+        }
         ("windows", "x86_64", _) => Some("PawCursor-windows-x86_64.exe"),
         ("windows", "aarch64", _) => Some("PawCursor-windows-arm64.exe"),
         ("linux", "x86_64", true) => Some("PawCursor-linux-x86_64.AppImage"),
@@ -863,8 +866,8 @@ impl Sha256 {
 
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for (slot, chunk) in w.iter_mut().zip(block.as_chunks::<4>().0) {
-            *slot = u32::from_be_bytes(*chunk);
+        for (slot, chunk) in w.iter_mut().zip(block.chunks_exact(4)) {
+            *slot = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -951,6 +954,10 @@ mod tests {
                     "browser_download_url": "https://github.com/Guojx123/PawCursor/releases/download/v0.3.0/PawCursor-windows-x86_64.exe"
                 },
                 {
+                    "name": "PawCursor-windows-win7-x86_64.exe",
+                    "browser_download_url": "https://github.com/Guojx123/PawCursor/releases/download/v0.3.0/PawCursor-windows-win7-x86_64.exe"
+                },
+                {
                     "name": "SHA256SUMS.txt",
                     "browser_download_url": "https://github.com/Guojx123/PawCursor/releases/download/v0.3.0/SHA256SUMS.txt"
                 }
@@ -964,7 +971,12 @@ mod tests {
         assert!(mac.checksums_url.as_deref().is_some_and(|u| u.ends_with("SHA256SUMS.txt")));
 
         let win = parse_release(json, "windows", "x86_64", false).expect("win release parsed");
-        assert_eq!(win.asset_name.as_deref(), Some("PawCursor-windows-x86_64.exe"));
+        let expected = if cfg!(all(windows, feature = "win7")) {
+            "PawCursor-windows-win7-x86_64.exe"
+        } else {
+            "PawCursor-windows-x86_64.exe"
+        };
+        assert_eq!(win.asset_name.as_deref(), Some(expected));
     }
 
     #[test]

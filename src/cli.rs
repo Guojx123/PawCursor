@@ -3,7 +3,7 @@
 
 use crate::{pets, skill};
 use cat_cursor::{pet::Pet, preview, render::Renderer};
-use std::path::{self, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "\
 A pet that takes the place of the mouse arrow.
@@ -30,7 +30,12 @@ an installed pet:
 
 /// The folder `text` means: the one with the file in it, if it is one.
 fn folder(text: &str) -> Result<PathBuf, String> {
-    let path = path::absolute(text).map_err(|e| format!("{text}: {e}"))?;
+    let raw = Path::new(text);
+    let path = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        std::env::current_dir().map(|cwd| cwd.join(raw)).map_err(|e| format!("{text}: {e}"))?
+    };
     match path.parent() {
         Some(parent) if path.is_file() => Ok(parent.into()),
         _ if path.is_dir() => Ok(path),

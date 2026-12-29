@@ -6,6 +6,7 @@
 //! - `y`: up from the ground (`y = 0` is ground)
 //! - `z`: ahead toward the nose (`+z` forward, `-z` tail)
 
+use std::mem::size_of;
 use glam::{Vec2, Vec3, vec2, vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -17,7 +18,7 @@ pub const TAIL: usize = 12;
 pub const TAIL_LENGTH: f32 = 52.0;
 
 #[inline]
-pub const fn deg(d: f32) -> f32 {
+pub fn deg(d: f32) -> f32 {
     d * PI / 180.0
 }
 

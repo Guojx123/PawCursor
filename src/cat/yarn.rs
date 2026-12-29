@@ -68,13 +68,14 @@ impl Cat {
 
     /// World ground target the pet should follow / aim at right now.
     pub(super) fn chase_target(&self) -> Vec2 {
-        if let Some(yarn) = self.yarn
-            && yarn.chasing
-            && !yarn.held
-            && self.nest == NestMode::Active
-        {
-            to_ground(yarn.pos)
-        } else if self.roam {
+        if self.nest == NestMode::Active {
+            if let Some(yarn) = self.yarn {
+                if yarn.chasing && !yarn.held {
+                    return to_ground(yarn.pos);
+                }
+            }
+        }
+        if self.roam {
             self.roam_goal
         } else {
             self.pointer
@@ -86,11 +87,12 @@ impl Cat {
         if self.carried {
             return (self.at, Vec2::ZERO);
         }
-        if let Some(yarn) = self.yarn
-            && self.nest == NestMode::Active
-            && (yarn.chasing || yarn.held || yarn.velocity.length() > 35.0 || yarn.height > 3.0)
-        {
-            return (to_ground(yarn.pos), to_ground(yarn.velocity));
+        if self.nest == NestMode::Active {
+            if let Some(yarn) = self.yarn {
+                if yarn.chasing || yarn.held || yarn.velocity.length() > 35.0 || yarn.height > 3.0 {
+                    return (to_ground(yarn.pos), to_ground(yarn.velocity));
+                }
+            }
         }
         if self.roam {
             return (self.roam_goal, self.vel);

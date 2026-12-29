@@ -50,11 +50,11 @@ impl Cat {
     }
     pub(crate) fn fx_strength(&self, fx: Effect) -> f32 {
         let mut v = self.extra_effect(fx);
-        if let Some((f, t)) = self.events.effect
-            && f == fx
-        {
-            let u = ((self.clock - t) / 0.65) as f32;
-            v = v.max(1. - smooth(0.2, 1., u));
+        if let Some((f, t)) = self.events.effect {
+            if f == fx {
+                let u = ((self.clock - t) / 0.65) as f32;
+                v = v.max(1. - smooth(0.2, 1., u));
+            }
         }
         if let Some((Act::Custom(i), t)) = self.act {
             let a = &self.manner.actions[i];
@@ -197,7 +197,7 @@ impl Cat {
         self.sustain(Loading, input.loading);
         if input.scroll.abs() > 1e-3 {
             let on = if input.scroll < 0. { ScrollUp } else { ScrollDown };
-            if self.events.scroll.is_none_or(|(prev, _)| prev != on) {
+            if self.events.scroll.map_or(true, |(prev, _)| prev != on) {
                 self.emit(on);
             }
             self.events.scroll = Some((on, self.clock));
@@ -276,7 +276,7 @@ impl Cat {
         self.sustain(InNest, self.is_settled_in_nest());
     }
     pub(super) fn scroll_native(&self) -> bool {
-        self.events.scroll.is_none_or(|(on, _)| self.native(on))
+        self.events.scroll.map_or(true, |(on, _)| self.native(on))
     }
 }
 
@@ -339,11 +339,12 @@ impl Cat {
             }
             candidates.push((i, a.weight));
         }
-        if candidates.len() > 1
-            && let Some(&last) = self.events.last.get(&on)
-            && self.manner.actions[last].avoid_repeat
-        {
-            candidates.retain(|&(i, _)| i != last);
+        if candidates.len() > 1 {
+            if let Some(&last) = self.events.last.get(&on) {
+                if self.manner.actions[last].avoid_repeat {
+                    candidates.retain(|&(i, _)| i != last);
+                }
+            }
         }
         if candidates.len() <= 1 {
             return candidates.first().map(|v| v.0);
@@ -410,14 +411,13 @@ impl CueEvents {
         let purr = edge(&mut self.purring, cat.purr > 0.35 || cat.hearts > 0.35);
         let sleep = edge(&mut self.sleeping, cat.sleep > 0.9);
         self.voice_wait = (self.voice_wait - dt).max(0.0);
-        if volume_changed
-            && let Some(event) = cat.volume
-            && self.voice_wait == 0.0
-            && !matches!(event.change, Change::Muted | Change::ToggleMute)
-            && event.level != Some(0.0)
-        {
-            self.voice_wait = 1.35;
-            return Some(if event.loud() { Cue::Meow } else { Cue::Mew });
+        if volume_changed && self.voice_wait == 0.0 {
+            if let Some(event) = cat.volume {
+                if !matches!(event.change, Change::Muted | Change::ToggleMute) && event.level != Some(0.0) {
+                    self.voice_wait = 1.35;
+                    return Some(if event.loud() { Cue::Meow } else { Cue::Mew });
+                }
+            }
         }
         if pat {
             Some(Cue::Pat)

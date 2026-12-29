@@ -5,7 +5,7 @@
 >
 > 本仓库仅为重新实现的个人原型项目。如果你喜欢这只小猫，**强烈建议前往 [cat-cursor-xi.vercel.app](https://cat-cursor-xi.vercel.app/) 付费支持原作者**，鼓励优秀的原创设计与开发。
 
-一只代替鼠标箭头的小猫，支持 macOS、Windows 10/11 和 Linux（X11 / Xorg）。目前是原型。
+一只代替鼠标箭头的小猫，支持 macOS、Windows 10/11 和 Linux（X11 / Xorg）；另提供 Windows 7/8/8.1 兼容版（见「Windows 7 兼容版」）。目前是原型。
 
 - 内置黑猫和橘猫，大小可调；也可以安装自己做的宠物（见下）。
 - 只代替箭头。文本、手形、缩放等光标保持系统原样。
@@ -132,7 +132,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 | `src/pet.rs` | 宠物文件格式（`pet.toml` v1/v2）、校验和打开 |
 | `src/figure.rs`、`src/figure/morphologies.rs`、`src/figure.wgsl` | 数据驱动的 12 组 2.5D SDF 渲染管线：把不同形态的骨骼画成贴纸风格宠物 |
 | `src/preview.rs` | 把宠物画成多姿势预览图，供 `--preview` 和示例工具共用 |
-| `src/render.rs` | 用 wgpu 绘制（Metal、Direct3D 12、Vulkan / OpenGL ES） |
+| `src/render/gpu.rs`、`src/render/soft_core.rs`、`src/render/soft.rs` | GPU（wgpu：Metal、Direct3D 12、Vulkan / OpenGL ES）与 Windows 7 的 CPU 软件渲染器、分层窗口呈现 |
 | `src/platform/` | 各系统的窗口、鼠标、光标、打开文件夹和剪贴板 |
 | `src/app.rs`、`src/tray.rs`、`src/settings.rs`、`src/intro.rs`、`src/update.rs` | 主循环、托盘和快捷键、设置、开启动画、软件更新 |
 | `src/pets.rs`、`src/skill.rs`、`src/cli.rs` | 宠物库和热更新、内嵌的 AI 技能、命令行工具 |
@@ -157,6 +157,24 @@ cargo run --example sheet -- --nest-styles target/nest_styles.png             # 
 - `PawCursor-windows-x86_64.exe` / `PawCursor-windows-arm64.exe`（Windows 独立可执行文件，内置程序图标；本地打包自动优先用 `mingw-w64`，未安装时通过 Docker/OrbStack 容器交叉编译并缓存）
 - `PawCursor-linux-x86_64.AppImage` / `PawCursor-linux-arm64.AppImage`（Linux 通用便携 AppImage，`chmod +x` 后即可运行）
 - `PawCursor-linux-x86_64.deb` / `PawCursor-linux-arm64.deb`（Ubuntu / Debian 安装包，`sudo apt install ./PawCursor-linux-*.deb`）
+
+### Windows 7 兼容版
+
+标准 Windows 构建使用 Rust 1.78+ 与 Direct3D 12，要求 Windows 10/11（在 Windows 7/8 上会报找不到 `kernel32.dll` 的 `GetSystemTimePreciseAsFileTime` 入口）。仓库保留了 `win7` 特性，可以单独构建兼容 Windows 7/8/8.1 x64 的版本：
+
+- 使用 Rust **1.77.2**（最后一个支持 Windows 7 的 Rust 工具链，代码保持 edition 2021 与该版本兼容）。
+- GPU 着色器 `figure.wgsl` 有一份逐像素一致的 CPU 软件渲染实现（`src/render/soft_core.rs`），窗口用 `WS_EX_LAYERED` + `UpdateLayeredWindow` 呈现（`src/render/soft.rs`），不依赖 DirectX 12、DirectComposition 或新版显卡驱动；`GetDpiForMonitor` / `GetWindowBand` 等 Windows 8+ 接口改为运行时动态加载并降级。
+- 构建命令：
+
+```sh
+rustup toolchain install 1.77.2
+rustup target add x86_64-pc-windows-msvc --toolchain 1.77.2
+cargo +1.77.2 build --release --locked --no-default-features --features win7 --target x86_64-pc-windows-msvc
+```
+
+  产物为 `target/x86_64-pc-windows-msvc/release/cat-cursor.exe`，重命名为 `PawCursor-windows-win7-x86_64.exe` 即可分发。GitHub Actions 的 Release 工作流会额外产出 `PawCursor-windows-win7-x86_64.exe`，`ci.yml` 也会用 Rust 1.77.2 检查该特性。
+
+说明：兼容版只支持 x86_64，CPU 渲染比 GPU 版慢一些（内置宠物在 128–300 像素窗口下单帧约 1–9 ms），其余行为、托盘、音效与低功耗帧率策略与标准版相同。
 
 ### Linux 桌面说明
 

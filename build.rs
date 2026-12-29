@@ -43,10 +43,11 @@ fn main() {
             if let Ok(status) = Command::new(&tool)
                 .args([rc_path.to_str().unwrap(), "-O", "coff", "-o", obj_path.to_str().unwrap()])
                 .status()
-                && status.success()
             {
-                built = true;
-                break;
+                if status.success() {
+                    built = true;
+                    break;
+                }
             }
         }
         if built && Path::new(&obj_path).exists() {
@@ -65,6 +66,7 @@ fn push_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
+#[allow(clippy::manual_is_multiple_of)]
 fn write_resource(out: &mut Vec<u8>, type_id: u16, name_id: u16, data: &[u8]) {
     // Win32 RESOURCEHEADER (32 bytes when TYPE and NAME are numeric ordinals)
     push_u32(out, data.len() as u32); // DataSize
@@ -79,7 +81,7 @@ fn write_resource(out: &mut Vec<u8>, type_id: u16, name_id: u16, data: &[u8]) {
     push_u32(out, 0); // Version
     push_u32(out, 0); // Characteristics
     out.extend_from_slice(data);
-    while !out.len().is_multiple_of(4) {
+    while out.len() % 4 != 0 {
         out.push(0);
     }
 }

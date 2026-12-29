@@ -11,7 +11,7 @@ use crate::pet::{
 };
 use crate::pose::{self, Pose};
 use glam::{Vec2, Vec3, vec2, vec3};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::{f32::consts::{FRAC_PI_2, PI, TAU}, mem::size_of};
 
 pub const MAX_GROUPS: usize = 12;
 pub const MAX_PRIMS: usize = 80;
@@ -204,20 +204,20 @@ pub struct Figure {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Scene {
-    view: [f32; 4],
-    place: [f32; 4],
-    shadow: [f32; 4],
-    fur: [f32; 4],
-    line: [f32; 4],
-    ears: [f32; 4],
-    bounds: [f32; 4],
-    screen: [f32; 4],
-    tints: [[f32; 4]; GROUPS],
-    pads: [[f32; 4]; 4],
-    group_blend: [[f32; 4]; MAX_GROUPS],
-    group_crease: [[f32; 4]; MAX_GROUPS],
-    prims: [Prim; MAX_PRIMS],
-    strokes: [Stroke; MAX_STROKES],
+    pub(crate) view: [f32; 4],
+    pub(crate) place: [f32; 4],
+    pub(crate) shadow: [f32; 4],
+    pub(crate) fur: [f32; 4],
+    pub(crate) line: [f32; 4],
+    pub(crate) ears: [f32; 4],
+    pub(crate) bounds: [f32; 4],
+    pub(crate) screen: [f32; 4],
+    pub(crate) tints: [[f32; 4]; GROUPS],
+    pub(crate) pads: [[f32; 4]; 4],
+    pub(crate) group_blend: [[f32; 4]; MAX_GROUPS],
+    pub(crate) group_crease: [[f32; 4]; MAX_GROUPS],
+    pub(crate) prims: [Prim; MAX_PRIMS],
+    pub(crate) strokes: [Stroke; MAX_STROKES],
 }
 
 const _: () = {
@@ -1300,7 +1300,7 @@ impl Figure {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "smooth curved leaf orange tabby markings")]
+    #[allow(clippy::too_many_arguments)]
     fn stripes(
         &mut self,
         color: Color,
@@ -1609,17 +1609,19 @@ impl Figure {
         }
 
         self.flourishes(cat, head);
-        if f.bubble
-            && let Some((text, open)) = cat.says()
-            && open > 0.02
-        {
-            let size = if cat.meow.is_some() && cat.volume.is_some_and(|v| v.loud()) { 1.17 } else { 1.0 };
-            self.bubble(head, text, open * size);
+        if f.bubble {
+            if let Some((text, open)) = cat.says() {
+                if open > 0.02 {
+                    let size =
+                        if cat.meow.is_some() && cat.volume.is_some_and(|v| v.loud()) { 1.17 } else { 1.0 };
+                    self.bubble(head, text, open * size);
+                }
+            }
         }
-        if f.volume_badge
-            && let Some(event) = cat.volume
-        {
-            self.volume_badge(head, event, cat.volume_opacity());
+        if f.volume_badge {
+            if let Some(event) = cat.volume {
+                self.volume_badge(head, event, cat.volume_opacity());
+            }
         }
     }
 
@@ -1736,12 +1738,12 @@ impl Figure {
     /// Renders the startup intro landing ripple and fading perspective paw prints.
     pub fn intro_trail(trail: &IntroTrail) -> Self {
         let mut fig = Self::default();
-        if let Some((center, radius, alpha)) = trail.ripple
-            && alpha > 0.01
-        {
-            let radii = vec2(radius, radius * 0.34);
-            fig.ring2(center, radii, 2.2, INK, alpha * 0.22);
-            fig.ring2(center, radii, 1.4, STICKER, alpha * 0.72);
+        if let Some((center, radius, alpha)) = trail.ripple {
+            if alpha > 0.01 {
+                let radii = vec2(radius, radius * 0.34);
+                fig.ring2(center, radii, 2.2, INK, alpha * 0.22);
+                fig.ring2(center, radii, 1.4, STICKER, alpha * 0.72);
+            }
         }
         for print in &trail.prints {
             if print.alpha <= 0.01 || print.scale <= 0.05 {
@@ -2037,7 +2039,7 @@ impl Figure {
                 let (rx, ry) = (41.0 * s, 17.5 * s);
                 let ring_pt = |i: usize| -> (Vec2, f32) {
                     let a = i as f32 * TAU / 16.0;
-                    let braid = if i.is_multiple_of(2) { 0.85 } else { -0.35 };
+                    let braid = if i % 2 == 0 { 0.85 } else { -0.35 };
                     let r = (mix(9.4, 7.6, (a.sin() * 0.5 + 0.5).powf(1.2)) + braid) * s;
                     (vec2(a.cos() * rx, center_y + a.sin() * ry), r)
                 };
@@ -2082,8 +2084,8 @@ impl Figure {
                     let t = vec2(-a.sin(), a.cos());
                     let mid = vec2(a.cos() * 41.2 * s, center_y + a.sin() * 17.8 * s);
                     let d = (n * vec2(2.6, 1.2) + t * vec2(3.1, 1.4)) * s;
-                    let col = if i.is_multiple_of(2) { accent } else { rim_hi };
-                    let alpha = if i.is_multiple_of(2) { 0.62 } else { 0.55 };
+                    let col = if i % 2 == 0 { accent } else { rim_hi };
+                    let alpha = if i % 2 == 0 { 0.62 } else { 0.55 };
                     fig.push_stroke(stroke(
                         (mid - d).extend(1e4),
                         1.0 * s,
@@ -2127,8 +2129,8 @@ impl Figure {
                 for i in 0..14usize {
                     let a = i as f32 * TAU / 14.0;
                     let next = (i + 1) as f32 * TAU / 14.0;
-                    let r0 = (if i.is_multiple_of(2) { 11.2 } else { 8.0 }) * s;
-                    let r1 = (if (i + 1).is_multiple_of(2) { 11.2 } else { 8.0 }) * s;
+                    let r0 = (if i % 2 == 0 { 11.2 } else { 8.0 }) * s;
+                    let r1 = (if (i + 1) % 2 == 0 { 11.2 } else { 8.0 }) * s;
                     let p0 = vec2(a.cos() * rx, center_y + a.sin() * ry);
                     let p1 = vec2(next.cos() * rx, center_y + next.sin() * ry);
                     fig.push_prim(body_cap(p0, r0, p1, r1));
@@ -2153,7 +2155,7 @@ impl Figure {
                 for (i, ang_deg) in [-152.0f32, -120.0, -88.0, -56.0, -26.0, 28.0, 152.0].into_iter().enumerate() {
                     let a = ang_deg.to_radians();
                     let base = vec2(a.cos() * 38.0 * s, center_y + a.sin() * 16.0 * s);
-                    let col = if i.is_multiple_of(2) { grass_dark } else { grass_hi };
+                    let col = if i % 2 == 0 { grass_dark } else { grass_hi };
                     fig.push_stroke(stroke(
                         (base + vec2(-2.0 * s, 1.4 * s)).extend(1e4),
                         0.9 * s,

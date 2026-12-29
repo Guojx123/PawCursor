@@ -34,7 +34,7 @@ impl Sheet {
             let at = ((y as usize + line) * self.width as usize + x as usize) * 4;
             let Some(to) = self.pixels.get_mut(at..) else { return };
             let room = (self.width - x) as usize;
-            for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().take(room).zip(from.as_chunks::<4>().0) {
+            for (to, from) in to.chunks_exact_mut(4).take(room).zip(from.chunks_exact(4)) {
                 let left = u32::from(255 - from[3]);
                 for c in 0..3 {
                     to[c] = (u32::from(from[c]) + u32::from(to[c]) * left / 255).min(255) as u8;

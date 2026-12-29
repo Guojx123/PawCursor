@@ -330,10 +330,10 @@ pub fn over_menu(_at: DVec2) -> bool {
     if window_is_menu(state, reply.child) {
         return true;
     }
-    if let Some(inner) = state.conn.query_pointer(reply.child).ok().and_then(|c| c.reply().ok())
-        && inner.child != 0
-    {
-        return window_is_menu(state, inner.child);
+    if let Some(inner) = state.conn.query_pointer(reply.child).ok().and_then(|c| c.reply().ok()) {
+        if inner.child != 0 {
+            return window_is_menu(state, inner.child);
+        }
     }
     false
 }
@@ -372,30 +372,31 @@ fn window_covers_screen(state: &X11State, win: xproto::Window) -> bool {
 /// Whether the active X11 window (or window under pointer) is fullscreen.
 pub fn is_fullscreen(_at: DVec2) -> bool {
     let Some(state) = x11() else { return false };
-    if state.net_active_window != 0
-        && let Some(reply) = state
+    if state.net_active_window != 0 {
+        let active = state
             .conn
             .get_property(false, state.root, state.net_active_window, u32::from(AtomEnum::WINDOW), 0, 1)
             .ok()
             .and_then(|c| c.reply().ok())
-        && let Some(active) = reply.value32().and_then(|mut v| v.next())
-        && active != 0
-        && active != state.root
-        && !window_is_desktop_or_dock(state, active)
-    {
-        if window_has_atom(state, active, state.net_wm_state, state.net_wm_state_fullscreen) {
-            return true;
-        }
-        if window_covers_screen(state, active) {
-            return true;
+            .and_then(|reply| reply.value32().and_then(|mut v| v.next()));
+        if let Some(active) = active {
+            if active != 0 && active != state.root && !window_is_desktop_or_dock(state, active) {
+                if window_has_atom(state, active, state.net_wm_state, state.net_wm_state_fullscreen) {
+                    return true;
+                }
+                if window_covers_screen(state, active) {
+                    return true;
+                }
+            }
         }
     }
-    if let Some(reply) = state.conn.query_pointer(state.root).ok().and_then(|c| c.reply().ok())
-        && reply.child != 0
-        && !window_is_desktop_or_dock(state, reply.child)
-        && window_has_atom(state, reply.child, state.net_wm_state, state.net_wm_state_fullscreen)
-    {
-        return true;
+    if let Some(reply) = state.conn.query_pointer(state.root).ok().and_then(|c| c.reply().ok()) {
+        if reply.child != 0
+            && !window_is_desktop_or_dock(state, reply.child)
+            && window_has_atom(state, reply.child, state.net_wm_state, state.net_wm_state_fullscreen)
+        {
+            return true;
+        }
     }
     false
 }
@@ -405,18 +406,20 @@ pub fn scale_at(_at: DVec2) -> f64 {
     static SCALE: OnceLock<f64> = OnceLock::new();
     *SCALE.get_or_init(|| {
         for var in ["PAWCURSOR_SCALE", "GDK_SCALE", "QT_SCALE_FACTOR"] {
-            if let Ok(raw) = env::var(var)
-                && let Some(scale) = parse_scale_factor(&raw)
-            {
-                return scale;
+            if let Ok(raw) = env::var(var) {
+                if let Some(scale) = parse_scale_factor(&raw) {
+                    return scale;
+                }
             }
         }
-        if let Some(state) = x11()
-            && let Ok(db) = resource_manager::new_from_default(&state.conn)
-            && let Ok(Some(dpi)) = db.get_value::<f64>("Xft.dpi", "")
-            && let Some(scale) = scale_from_dpi(dpi)
-        {
-            return scale;
+        if let Some(state) = x11() {
+            let scale = resource_manager::new_from_default(&state.conn)
+                .ok()
+                .and_then(|db| db.get_value::<f64>("Xft.dpi", "").ok().flatten())
+                .and_then(scale_from_dpi);
+            if let Some(scale) = scale {
+                return scale;
+            }
         }
         1.0
     })
@@ -531,12 +534,11 @@ fn parse_pactl_volume(text: &str) -> Option<f32> {
     let mut count = 0u32;
     for token in text.split_whitespace() {
         let Some(pct) = token.trim_end_matches(',').strip_suffix('%') else { continue };
-        if let Ok(value) = pct.parse::<f32>()
-            && value.is_finite()
-            && value >= 0.0
-        {
-            sum += (value / 100.0).clamp(0.0, 1.5);
-            count += 1;
+        if let Ok(value) = pct.parse::<f32>() {
+            if value.is_finite() && value >= 0.0 {
+                sum += (value / 100.0).clamp(0.0, 1.5);
+                count += 1;
+            }
         }
     }
     (count > 0).then(|| (sum / count as f32).clamp(0.0, 1.0))
@@ -575,13 +577,14 @@ fn watch_volume() -> Receiver<Volume> {
                 continue;
             }
             if let Some(next) = query_pactl_output() {
-                if let Some(prev) = last
-                    && let Some(event) = next.changed_from(prev)
-                    && tx.send(event).is_err()
-                {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return;
+                if let Some(prev) = last {
+                    if let Some(event) = next.changed_from(prev) {
+                        if tx.send(event).is_err() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return;
+                        }
+                    }
                 }
                 last = Some(next);
             }

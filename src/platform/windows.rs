@@ -4,6 +4,7 @@ mod output;
 use glam::{DVec2, dvec2};
 use std::{
     env, io,
+    mem::{size_of, size_of_val},
     os::windows::process::CommandExt,
     path::PathBuf,
     process::Command,
@@ -20,12 +21,12 @@ use windows_sys::Win32::{
         S_OK, WPARAM,
     },
     Graphics::Gdi::{
-        CreateBitmap, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-        MonitorFromPoint, MonitorFromWindow,
+        CreateBitmap, DeleteObject, GetDC, GetDeviceCaps, GetMonitorInfoW, HMONITOR, LOGPIXELSX,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
     },
     System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE},
     System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-    System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+    System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
     System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
     System::Ole::CF_UNICODETEXT,
     System::Registry::{
@@ -34,7 +35,6 @@ use windows_sys::Win32::{
     },
     System::Threading::{CREATE_NO_WINDOW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
     UI::{
-        HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         Input::{
             GetRawInputData, HRAWINPUT,
             KeyboardAndMouse::{
@@ -274,8 +274,17 @@ pub fn prepare(_builder: &mut EventLoopBuilder<()>) {
 }
 
 pub fn attributes(attributes: WindowAttributes) -> WindowAttributes {
-    // Without its own bitmap the window is only what DirectComposition shows.
-    attributes.with_no_redirection_bitmap(true).with_undecorated_shadow(false).with_skip_taskbar(true)
+    #[cfg(feature = "win7")]
+    {
+        // Layered windows draw through UpdateLayeredWindow; Windows 7 has no
+        // WS_EX_NOREDIRECTIONBITMAP and no DirectComposition.
+        attributes.with_transparent(false).with_undecorated_shadow(false).with_skip_taskbar(true)
+    }
+    #[cfg(not(feature = "win7"))]
+    {
+        // Without its own bitmap the window is only what DirectComposition shows.
+        attributes.with_no_redirection_bitmap(true).with_undecorated_shadow(false).with_skip_taskbar(true)
+    }
 }
 
 fn hwnd(window: &Window) -> Option<HWND> {
@@ -454,7 +463,8 @@ pub fn is_fullscreen(at: DVec2) -> bool {
         if monitor.is_null() {
             return false;
         }
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(monitor, &mut info) == 0 {
             return false;
         }
@@ -485,7 +495,8 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, w: WPARAM, l: LPA
             let mut input: RAWINPUT = std::mem::zeroed();
             let mut size = size_of::<RAWINPUT>() as u32;
             let header = size_of::<RAWINPUTHEADER>() as u32;
-            let read = GetRawInputData(l as HRAWINPUT, RID_INPUT, (&raw mut input).cast(), &mut size, header);
+            let read =
+                GetRawInputData(l as HRAWINPUT, RID_INPUT, std::ptr::addr_of_mut!(input).cast(), &mut size, header);
             if read != u32::MAX && input.header.dwType == RIM_TYPEMOUSE {
                 // Any mouse report (move, button or wheel) wakes the event loop
                 // early so a resting or sleeping pet reacts without waiting for
@@ -520,7 +531,7 @@ fn watch_wheel() {
             lpfnWndProc: Some(on_message),
             hInstance: GetModuleHandleW(null()),
             lpszClassName: name,
-            ..Default::default()
+            ..std::mem::zeroed()
         };
         RegisterClassW(&class);
         let hwnd = CreateWindowExW(0, name, name, 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), class.hInstance, null());
@@ -577,7 +588,7 @@ impl Senses {
                     .enumerate()
             {
                 let state = GetAsyncKeyState(key.into());
-                let repeat = i != 2 && self.last_key.is_none_or(|last| now.duration_since(last).as_millis() >= 140);
+                let repeat = i != 2 && self.last_key.map_or(true, |last| now.duration_since(last).as_millis() >= 140);
                 if state != 0 && (!self.keys[i] || repeat) {
                     self.last_key = Some(now);
                     self.fallback = Some((now, change));
@@ -586,11 +597,11 @@ impl Senses {
             }
             if volume.is_some() {
                 self.fallback = None;
-            } else if let Some((pressed, change)) = self.fallback
-                && now.duration_since(pressed).as_millis() >= 100
-            {
-                volume = Some(Volume::key(change));
-                self.fallback = None;
+            } else if let Some((pressed, change)) = self.fallback {
+                if now.duration_since(pressed).as_millis() >= 100 {
+                    volume = Some(Volume::key(change));
+                    self.fallback = None;
+                }
             }
             Signals {
                 buttons: [pressed(left), pressed(right), pressed(VK_MBUTTON)],
@@ -602,14 +613,50 @@ impl Senses {
     }
 }
 
+type GetDpiForMonitor = unsafe extern "system" fn(HMONITOR, i32, *mut u32, *mut u32) -> i32;
+/// `MDT_EFFECTIVE_DPI`
+const MDT_EFFECTIVE_DPI: i32 = 0;
+
+/// `GetDpiForMonitor` from shcore.dll, which Windows 7 does not have.
+fn get_dpi_for_monitor() -> Option<GetDpiForMonitor> {
+    static FUNCTION: OnceLock<Option<GetDpiForMonitor>> = OnceLock::new();
+    *FUNCTION.get_or_init(|| unsafe {
+        let shcore = LoadLibraryW(windows_sys::w!("shcore.dll"));
+        if shcore.is_null() {
+            return None;
+        }
+        GetProcAddress(shcore, windows_sys::s!("GetDpiForMonitor"))
+            .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, GetDpiForMonitor>(f))
+    })
+}
+
 /// Desktop units a cat unit takes on the display `at` is on.
 pub fn scale_at(at: DVec2) -> f64 {
-    let (mut x, mut y) = (96, 96);
+    let (mut x, mut y) = (0u32, 0u32);
     let point = POINT { x: at.x as i32, y: at.y as i32 };
     // SAFETY: the nearest monitor always exists, and x and y are live.
     unsafe {
         let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
-        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        if let Some(get_dpi) = get_dpi_for_monitor() {
+            if get_dpi(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) != 0 {
+                x = 0;
+                y = 0;
+            }
+        }
+        if x == 0 || y == 0 {
+            // Windows 7 fallback: the system DPI from the screen device context.
+            let screen = GetDC(null_mut());
+            if !screen.is_null() {
+                let dpi = GetDeviceCaps(screen, LOGPIXELSX as i32);
+                ReleaseDC(null_mut(), screen);
+                if dpi > 0 {
+                    x = dpi as u32;
+                }
+            }
+        }
+    }
+    if x == 0 {
+        return 1.0;
     }
     f64::from(x) / 96.0
 }
@@ -704,12 +751,12 @@ impl Arrow {
     pub fn wants_point(&self, scale: f64) -> Option<u32> {
         // The size of a cursor there, so that nothing has a reason to scale it.
         let side = (scale * 16.0).round() as u32 * 2;
-        self.point.as_ref().is_none_or(|p| p.side != side).then_some(side)
+        self.point.as_ref().map_or(true, |p| p.side != side).then_some(side)
     }
 
     /// Takes the image as RGBA.
     pub fn set_point(&mut self, side: u32, mut pixels: Vec<u8>) {
-        for pixel in pixels.as_chunks_mut::<4>().0 {
+        for pixel in pixels.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
         self.point = Some(Point { side, pixels });

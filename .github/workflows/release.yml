@@ -162,6 +162,56 @@ jobs:
           path: release/PawCursor-windows-${{ matrix.arch }}.exe
           if-no-files-found: error
 
+  build-windows-win7:
+    name: Build Windows 7 (x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (1.77.2, last with Windows 7 support)
+        uses: dtolnay/rust-toolchain@1.77.2
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-win7-x86_64
+
+      - name: Keep Cargo.lock readable by Cargo 1.77
+        shell: bash
+        run: sed -i 's/^version = 4$/version = 3/' Cargo.lock
+
+      - name: Run tests
+        shell: bash
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked --no-default-features --features win7 --target x86_64-pc-windows-msvc
+
+      - name: Build Windows 7 binary
+        shell: bash
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo build --release --locked --no-default-features --features win7 --target x86_64-pc-windows-msvc
+
+      - name: Package Windows 7 executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          $out = "release\PawCursor-windows-win7-x86_64.exe"
+          Copy-Item "target\x86_64-pc-windows-msvc\release\cat-cursor.exe" $out
+          $proc = Start-Process -FilePath $out -ArgumentList "--check", "black" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          Get-Item $out | Format-Table Name, Length
+
+      - name: Upload Windows 7 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-win7-x86_64-release
+          path: release/PawCursor-windows-win7-x86_64.exe
+          if-no-files-found: error
+
   build-linux:
     name: Build Linux (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -229,7 +279,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [build-macos, build-windows, build-linux]
+    needs: [build-macos, build-windows, build-windows-win7, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -251,6 +301,7 @@ jobs:
             PawCursor-macos-x86_64.dmg \
             PawCursor-windows-x86_64.exe \
             PawCursor-windows-arm64.exe \
+            PawCursor-windows-win7-x86_64.exe \
             PawCursor-linux-x86_64.AppImage \
             PawCursor-linux-x86_64.deb \
             PawCursor-linux-arm64.AppImage \
@@ -273,6 +324,7 @@ jobs:
           - **macOS（Intel 芯片）**：下载 `PawCursor-macos-x86_64.dmg`，同上拖入「应用程序」运行。
           - **Windows（64 位 x64）**：下载 `PawCursor-windows-x86_64.exe` 直接运行，内置程序图标并支持命令行 `--help`。
           - **Windows（ARM64）**：下载 `PawCursor-windows-arm64.exe` 直接运行。
+          - **Windows 7 / 8 / 8.1（x64 兼容版）**：下载 `PawCursor-windows-win7-x86_64.exe` 直接运行（CPU 软件渲染 + 分层窗口，无需 DirectX 12 与新版显卡驱动）；Windows 10/11 请优先使用上面的标准版。
           - **Linux（x86_64 / ARM64，AppImage 通用便携版）**：下载 `PawCursor-linux-x86_64.AppImage`（或 `PawCursor-linux-arm64.AppImage`），赋予可执行权限（`chmod +x PawCursor-*.AppImage`）后直接运行；适用于大多数主流 Linux 发行版。
           - **Linux（Ubuntu / Debian `.deb` 安装包）**：下载 `PawCursor-linux-x86_64.deb`（或 `PawCursor-linux-arm64.deb`），使用 `sudo apt install ./PawCursor-linux-*.deb` 安装，自动写入应用菜单、桌面图标及 `pawcursor` / `cat-cursor` 命令。
           - **Linux 桌面说明**：完整透明宠物覆盖层、全局光标跟随与箭头隐藏需要 **X11 / Xorg** 会话（支持 Vulkan / OpenGL ES 与 StatusNotifierItem 托盘，零 GTK 依赖）；Wayland 会话受安全模型限制，建议登录时选择 Xorg 会话。
@@ -284,6 +336,7 @@ jobs:
             artifacts/PawCursor-macos-x86_64.dmg
             artifacts/PawCursor-windows-x86_64.exe
             artifacts/PawCursor-windows-arm64.exe
+            artifacts/PawCursor-windows-win7-x86_64.exe
             artifacts/PawCursor-linux-x86_64.AppImage
             artifacts/PawCursor-linux-x86_64.deb
             artifacts/PawCursor-linux-arm64.AppImage

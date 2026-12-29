@@ -966,7 +966,7 @@ macro_rules! channels {
         }
 
         impl Channel {
-            pub const ALL: &[Channel] = &[$(Channel::$variant,)*];
+            pub const ALL: &'static [Channel] = &[$(Channel::$variant,)*];
 
             pub fn name(self) -> &'static str {
                 match self {
@@ -1369,10 +1369,10 @@ fn check_look(file: &File, bad: &mut Problems) {
     let mut ids = std::collections::BTreeSet::new();
     let mut colors: Vec<Hex> = vec![];
     for (i, part) in file.parts.iter().enumerate() {
-        if let Some(id) = &part.id
-            && (id.trim().is_empty() || !ids.insert(id))
-        {
-            bad.add("empty or duplicate part id");
+        if let Some(id) = &part.id {
+            if id.trim().is_empty() || !ids.insert(id) {
+                bad.add("empty or duplicate part id");
+            }
         }
         if part.tint_to.is_some() && !part.foreground {
             bad.add("tint_to needs foreground = true");
@@ -1557,10 +1557,10 @@ fn check_action(i: usize, from: ActionFile, parts: &[Part], bad: &mut Problems) 
     {
         bad.add(format!("{what}: scheduling is not available for strides"));
     }
-    if let Some([a, b]) = from.hold
-        && !(a > 0. && a < b && b < 1.)
-    {
-        bad.add(format!("{what}: hold requires 0 < start < end < 1"));
+    if let Some([a, b]) = from.hold {
+        if !(a > 0. && a < b && b < 1.) {
+            bad.add(format!("{what}: hold requires 0 < start < end < 1"));
+        }
     }
     if let Some(c) = &from.when {
         if c.within.is_some() != c.recent_count_min.is_some()
@@ -1585,7 +1585,7 @@ fn check_action(i: usize, from: ActionFile, parts: &[Part], bad: &mut Problems) 
         if !(2..=MAX_KEYS).contains(&keys.len()) {
             bad.add(format!("{what} has {} keys, but it takes 2 to {MAX_KEYS}", keys.len()));
         }
-        if first.0 != 0.0 || last.0 != 1.0 || !keys.is_sorted_by(|a, b| a.0 < b.0) {
+        if first.0 != 0.0 || last.0 != 1.0 || !keys.windows(2).all(|w| w[0].0 < w[1].0) {
             bad.add(format!("{what}: the times have to rise from exactly 0 to exactly 1"));
         }
         for key in keys {
@@ -1629,7 +1629,7 @@ fn check_action(i: usize, from: ActionFile, parts: &[Part], bad: &mut Problems) 
             if !(2..=MAX_KEYS).contains(&keys.len())
                 || keys[0].0 != 0.
                 || keys.last().unwrap().0 != 1.
-                || !keys.is_sorted_by(|a, b| a.0 < b.0)
+                || !keys.windows(2).all(|w| w[0].0 < w[1].0)
                 || keys.iter().any(|k| !(lo..=hi).contains(&k.1))
                 || keys[0].1 != keys.last().unwrap().1
                 || (!from.on.loops() && keys[0].1 != 0.)
@@ -1672,7 +1672,7 @@ fn check_nest(nest: &Nest, bad: &mut Problems) {
 }
 
 fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
-    let name = path.file_name().unwrap_or_default().display();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let size = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?.len();
     if size > most {
         return Err(format!("{name} is {} KB, but at most {} KB will do", size / 1024, most / 1024));
@@ -1733,10 +1733,10 @@ impl Pet {
         if actions.len() <= MAX_ACTIONS {
             let mut ids = BTreeMap::new();
             for (i, a) in actions.iter().enumerate() {
-                if let Some(id) = &a.id
-                    && (id.trim().is_empty() || ids.insert(id.clone(), i).is_some())
-                {
-                    bad.add(format!("empty or duplicate action id {id}"));
+                if let Some(id) = &a.id {
+                    if id.trim().is_empty() || ids.insert(id.clone(), i).is_some() {
+                        bad.add(format!("empty or duplicate action id {id}"));
+                    }
                 }
             }
             for start in 0..actions.len() {

@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![allow(clippy::manual_is_multiple_of, clippy::unnecessary_map_or, clippy::chunks_exact_to_as_chunks)]
 
 mod app;
 mod cli;

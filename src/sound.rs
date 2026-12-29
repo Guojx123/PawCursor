@@ -57,10 +57,10 @@ pub struct Sounds {
 impl Sounds {
     pub fn update(&mut self, cat: &Cat, dt: f32, volume_changed: bool, enabled: bool) {
         #[cfg(target_os = "linux")]
-        if let Some(child) = &mut self.child
-            && child.try_wait().ok().flatten().is_some()
-        {
-            self.child = None;
+        if let Some(child) = &mut self.child {
+            if child.try_wait().ok().flatten().is_some() {
+                self.child = None;
+            }
         }
         if !enabled || CueEvents::muted(cat) {
             self.stop();

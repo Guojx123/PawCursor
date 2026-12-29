@@ -989,7 +989,7 @@ impl Cat {
     pub fn feedback(&self) -> &crate::pet::Feedback {
         &self.manner.feedback
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "win7"))]
     pub(crate) fn is_dragging(&self) -> bool {
         self.dragging
     }
@@ -1783,10 +1783,10 @@ impl Cat {
                 Some((way, action, self.clock + f64::from(mix(soon, late, self.roll_dice()))))
             });
         }
-        if let Some((_, action, at)) = self.next_trick
-            && self.clock > at
-        {
-            self.begin(Act::Custom(action));
+        if let Some((_, action, at)) = self.next_trick {
+            if self.clock > at {
+                self.begin(Act::Custom(action));
+            }
         }
     }
 
@@ -1854,16 +1854,15 @@ impl Cat {
             Some((Act::Fall, _)) => false,
             _ => true,
         };
-        if ready
-            && self.dash == 0.0
-            && let Some((mask, trigger, at)) = self.clicks.pop_front()
-        {
-            let chained = matches!(self.act, Some((Act::Paw(_), _)));
-            let own = self.select_primary(trigger, at);
-            if own.is_some() || self.native(trigger) {
-                self.begin(own.map_or(Act::Paw(mask), Act::Custom));
-                self.paw_speed = if chained { 1.45 } else { 1.0 };
-                self.body.kick(|p| p.squash -= 0.08 * self.manner.motion.bounce);
+        if ready && self.dash == 0.0 {
+            if let Some((mask, trigger, at)) = self.clicks.pop_front() {
+                let chained = matches!(self.act, Some((Act::Paw(_), _)));
+                let own = self.select_primary(trigger, at);
+                if own.is_some() || self.native(trigger) {
+                    self.begin(own.map_or(Act::Paw(mask), Act::Custom));
+                    self.paw_speed = if chained { 1.45 } else { 1.0 };
+                    self.body.kick(|p| p.squash -= 0.08 * self.manner.motion.bounce);
+                }
             }
         }
         self.held = input.buttons;
@@ -1873,20 +1872,23 @@ impl Cat {
         if let Some(t) = self.meow {
             self.meow = (t + dt < 1.1).then_some(t + dt);
         }
-        if let Some(v) = input.volume
-            && !blocked
-            && input.shake != Some(Shake::Hard)
-        {
-            let on = self.volume_trigger(v);
-            self.flag(on);
-            if let Some((Act::Custom(i), ref mut t)) = self.act
-                && self.manner.actions[i].on == on
-            {
-                *t = t.min(self.manner.actions[i].seconds * 0.55);
-            } else if let Some(action) = self.select_primary(on, self.clock) {
-                self.begin(Act::Custom(action));
-            } else if self.native(on) {
-                self.meow = Some(self.meow.unwrap_or(0.0).min(0.5));
+        if !blocked && input.shake != Some(Shake::Hard) {
+            if let Some(v) = input.volume {
+                let on = self.volume_trigger(v);
+                self.flag(on);
+                if let Some((Act::Custom(i), ref mut t)) = self.act {
+                    if self.manner.actions[i].on == on {
+                        *t = t.min(self.manner.actions[i].seconds * 0.55);
+                    } else if let Some(action) = self.select_primary(on, self.clock) {
+                        self.begin(Act::Custom(action));
+                    } else if self.native(on) {
+                        self.meow = Some(self.meow.unwrap_or(0.0).min(0.5));
+                    }
+                } else if let Some(action) = self.select_primary(on, self.clock) {
+                    self.begin(Act::Custom(action));
+                } else if self.native(on) {
+                    self.meow = Some(self.meow.unwrap_or(0.0).min(0.5));
+                }
             }
         }
 
@@ -1945,7 +1947,7 @@ impl Cat {
 
         // Gentle shake -> happy purr spin; Hard shake -> dizzy spin & fall onto back.
         let shaken = self.custom().is_some_and(|a| a.on == Trigger::HardShake);
-        let idle = self.custom().is_none_or(|a| a.on.rests());
+        let idle = self.custom().map_or(true, |a| a.on.rests());
         match (input.shake, self.act) {
             (Some(Shake::Hard), Some((Act::Fall, _))) => {}
             (Some(Shake::Hard), _) if shaken => {}
@@ -2035,12 +2037,12 @@ impl Cat {
             let left_behind =
                 can_be_left && !self.roam && self.pointer.distance(self.at) > 260.0 && self.pace < 200.0;
             let stirred = self.custom().is_some_and(|a| !self.rests_as(a.on));
-            if done
-                && !left_behind
-                && !stirred
-                && let Act::Custom(i) = act
-                && let Some(next) = self.next_action(i)
-            {
+            let next_custom = if done && !left_behind && !stirred {
+                if let Act::Custom(i) = act { self.next_action(i) } else { None }
+            } else {
+                None
+            };
+            if let Some(next) = next_custom {
                 self.begin(Act::Custom(next));
             } else if done || left_behind || stirred {
                 self.end_act();

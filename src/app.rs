@@ -394,8 +394,8 @@ impl App {
         // The platform asks for just what it needs of them.
         target.listen_device_events(DeviceEvents::Never);
         let cat_window = Stage::window(target, "PawCursor")?;
-        let (mut renderer, surface) = Renderer::new(Some(cat_window.clone().into()))?;
-        let surface = surface.ok_or("no surface")?;
+        let (mut renderer, _) = Renderer::new(None)?;
+        let surface = renderer.surface(cat_window.clone().into())?;
         let canvas = renderer.canvas(surface, 64)?;
         let cat_stage = Stage { window: cat_window, canvas, half: HALF_SIZE, shown: false, last_corner: None };
         let nest_window = Stage::window(target, "PawCursor Bed")?;
@@ -710,11 +710,12 @@ impl App {
                     scene.nest_stage.move_to(exact.floor() / pixels);
                     let just_shown = !scene.nest_stage.shown;
                     scene.nest_stage.show_at(true, true);
-                    if just_shown
-                        && let Some(stage) = &scene.intro_stage
-                        && stage.shown
-                    {
-                        platform::show_overlay(&stage.window, false);
+                    if just_shown {
+                        if let Some(stage) = &scene.intro_stage {
+                            if stage.shown {
+                                platform::show_overlay(&stage.window, false);
+                            }
+                        }
                     }
                     let trail_fig = Figure::intro_trail(trail);
                     let _ = scene.nest_stage.draw(
@@ -872,7 +873,7 @@ impl App {
                 platform::show_overlay(&scene.cat_stage.window, false);
             }
             let nest_side = scene.nest_stage.side(scene.unit);
-            let needs_draw = scene.nest_drawn.is_none_or(|(open, side, pos)| {
+            let needs_draw = scene.nest_drawn.map_or(true, |(open, side, pos)| {
                 (open - scene.nest_open).abs() > 0.004 || side != nest_side || pos != scene.nest_screen
             });
             if needs_draw {
@@ -916,7 +917,7 @@ impl App {
                 }
             }
             let toy_side = scene.toy_stage.side(scene.unit);
-            let needs_draw = scene.toy_drawn.is_none_or(|(pos, h, ang, op, side)| {
+            let needs_draw = scene.toy_drawn.map_or(true, |(pos, h, ang, op, side)| {
                 pos.distance(toy_screen) > 0.25
                     || (h - yarn.height).abs() > 0.08
                     || (ang - yarn.angle).abs() > 0.008
