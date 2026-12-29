@@ -65,7 +65,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 
 托盘图标的「宠物」菜单里可以切换宠物、打开宠物文件夹、复制 AI 提示词、导出 AI 技能。
 
-`examples/pets/` 有多只不同骨骼形态的示例宠物：`shiba`（柴犬）、`rabbit`（小白兔）、`lihua-classic`（经典棕狸）、`lihua-socks`（白手套狸花）、`lihua-silver`（冷调银狸）、`british-shorthair`（灰色英短），以及 `format = 2` 多形态示例 `penguin`（双足小企鹅）、`bluebird`（羽翼小蓝鸟）和 `slime`（软体果冻史莱姆）。试一下：
+`examples/pets/` 有多只不同骨骼形态的示例宠物：`shiba`（柴犬）、`rabbit`（小白兔）、`lihua-classic`（经典棕狸）、`lihua-socks`（白手套狸花）、`lihua-silver`（冷调银狸）、`british-shorthair`（灰色英短）、`brown-teddy`（立耳泰迪），以及 `format = 2` 多形态示例 `penguin`（双足小企鹅）、`bluebird`（羽翼小蓝鸟）和 `slime`（软体果冻史莱姆）。试一下：
 
 ```sh
 ./target/release/cat-cursor --check examples/pets/shiba
@@ -138,7 +138,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 | `src/pets.rs`、`src/skill.rs`、`src/cli.rs` | 宠物库和热更新、内嵌的 AI 技能、命令行工具 |
 | `skills/cat-cursor-pet/SKILL.md` | 给 AI 的提示词/技能，也是宠物格式的完整说明 |
 | `pets/black/pet.toml`、`pets/orange/pet.toml` | 内置猫，用和插件完全相同的格式写成 |
-| `examples/pets/` | 示例宠物（柴犬、小白兔、经典棕狸、白手套狸花、冷调银狸、灰色英短等） |
+| `examples/pets/` | 示例宠物（柴犬、小白兔、经典棕狸、白手套狸花、冷调银狸、灰色英短、立耳泰迪等） |
 
 ## 检查与打包
 

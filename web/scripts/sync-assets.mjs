@@ -124,6 +124,14 @@ const seedDefs = [
     descriptionZh: '银灰色英短幼猫，橄榄金色大圆眼、柔和银灰虎斑纹、白口鼻和白爪子，圆脸圆耳爱打滚。',
     descriptionEn: 'Chubby silver-grey British Shorthair kitten with round olive-gold eyes, soft silver tabby stripes and white paws.',
   },
+  {
+    id: 'brown-teddy',
+    file: path.join(repoDir, 'examples', 'pets', 'brown-teddy', 'pet.toml'),
+    builtin: false,
+    createdAt: '2026-12-29T11:00:00Z',
+    descriptionZh: '焦糖棕卷毛立耳泰迪小狗，圆滚滚黑亮大眼、奶油色口鼻和粉色小舌头，会吐舌作揖、追尾巴转圈。',
+    descriptionEn: 'Curly-coated caramel-brown upright-eared teddy poodle with dark glossy eyes, pink tongue and a happy wag.',
+  },
 ];
 
 // Read the same metadata as Creator Studio. Only built-ins may use reserved IDs.
