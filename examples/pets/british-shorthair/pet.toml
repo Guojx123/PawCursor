@@ -23,8 +23,8 @@ mouth = "#7E4747"
 ear_inner = "#E4BFBF"
 
 [shape]
-head_width = 1.28
-head_height = 1.06
+head_width = 1.06
+head_height = 1.35
 head_depth = 1.06
 hips = 1.1
 belly = 1.12
