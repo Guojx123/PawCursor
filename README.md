@@ -177,7 +177,7 @@ RUSTFLAGS="-C target-feature=+crt-static" \
 
   产物为 `target/x86_64-pc-windows-msvc/release/cat-cursor.exe`，重命名为 `PawCursor-windows-win7-x86_64.exe` 即可分发。GitHub Actions 的 Release 工作流会额外产出 `PawCursor-windows-win7-x86_64.exe`，`ci.yml` 也会用 Rust 1.77.2 检查该特性。
 
-说明：兼容版只支持 x86_64，CPU 渲染比 GPU 版慢一些（内置宠物在 128–300 像素窗口下单帧约 1–9 ms），其余行为、托盘、音效与低功耗帧率策略与标准版相同。
+说明：兼容版只支持 x86_64，CPU 软件渲染比 GPU 版慢，窗口越大（特别是 200% 以上和启动时的 3.8× 特写）越明显；在 Apple Silicon 8 线程下实测内置宠物 100% 大小（176×176）约 1–2 ms/帧、300% 大小（529×529）约 10–17 ms/帧，旧电脑上会更慢。其余行为、托盘、音效与低功耗帧率策略与标准版相同。
 
 ### Linux 桌面说明
 

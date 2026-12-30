@@ -2,7 +2,7 @@
 //! through a layered window (`UpdateLayeredWindow`), so no DX12/DirectComposition
 //! or modern GPU driver is needed.
 
-use super::soft_core::{render_fitted, render_image};
+use super::soft_core::{PixelOrder, render_fitted, render_image};
 use crate::figure::{Figure, pack_scene};
 use glam::Vec2;
 use std::{fmt, mem::size_of, sync::Arc};
@@ -60,7 +60,6 @@ pub struct Renderer;
 pub struct Canvas {
     window: WindowTarget,
     size: u32,
-    rgba: Vec<u8>,
     dib: Option<Dib>,
 }
 struct Dib {
@@ -99,7 +98,7 @@ impl Renderer {
     }
 
     pub fn canvas(&mut self, window: WindowTarget, size: u32) -> Result<Canvas, Error> {
-        Ok(Canvas { window, size, rgba: vec![0; size as usize * size as usize * 4], dib: None })
+        Ok(Canvas { window, size, dib: None })
     }
 
     /// Draws `figure` with its origin at `origin`, in pixels, at `unit` pixels
@@ -113,15 +112,18 @@ impl Renderer {
         before_present: impl FnOnce(),
     ) -> Drawn {
         let size = canvas.size;
-        let expected = size as usize * size as usize * 4;
-        if canvas.rgba.len() != expected {
-            canvas.rgba.resize(expected, 0);
+        if !canvas.ensure_dib() {
+            return Drawn::NotNow;
         }
         let scene = pack_scene(figure, origin, unit, size as f32, size as f32);
-        super::soft_core::render_into(&scene, size, &mut canvas.rgba);
+        if let Some(dib) = canvas.dib.as_ref() {
+            let expected = size as usize * size as usize * 4;
+            // SAFETY: the DIB was just sized by `ensure_dib` and owns `expected` bytes.
+            let out = unsafe { std::slice::from_raw_parts_mut(dib.bits, expected) };
+            super::soft_core::render_into(&scene, size, out, PixelOrder::Bgra);
+        }
         before_present();
-        canvas.present();
-        Drawn::Yes
+        if canvas.present() { Drawn::Yes } else { Drawn::NotNow }
     }
 
     pub fn resize(&self, canvas: &mut Canvas, size: u32) {
@@ -191,29 +193,17 @@ impl Canvas {
         }
     }
 
-    fn present(&mut self) {
-        let Some(window_handle) = self.window.window_handle().ok().map(|h| h.as_raw()) else { return };
+    fn present(&mut self) -> bool {
+        let Some(window_handle) = self.window.window_handle().ok().map(|h| h.as_raw()) else { return false };
         let hwnd = match window_handle {
             RawWindowHandle::Win32(handle) => handle.hwnd.get() as HWND,
-            _ => return,
+            _ => return false,
         };
         if !self.ensure_dib() {
-            return;
+            return false;
         }
         let size = self.size;
-        let expected = size as usize * size as usize * 4;
-        if self.rgba.len() != expected {
-            return;
-        }
-        let Some(dib) = self.dib.as_ref() else { return };
-        // Premultiplied RGBA -> premultiplied BGRA in the top-down DIB.
-        let dst = unsafe { std::slice::from_raw_parts_mut(dib.bits, expected) };
-        for (to, from) in dst.chunks_exact_mut(4).zip(self.rgba.chunks_exact(4)) {
-            to[0] = from[2];
-            to[1] = from[1];
-            to[2] = from[0];
-            to[3] = from[3];
-        }
+        let Some(dib) = self.dib.as_ref() else { return false };
         // SAFETY: the window is alive for the call and all pointers are valid.
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -242,10 +232,10 @@ impl Canvas {
             };
             let screen = GetDC(std::ptr::null_mut());
             if screen.is_null() {
-                return;
+                return false;
             }
             let dst = if has_rect { &dst_point } else { std::ptr::null() };
-            UpdateLayeredWindow(
+            let shown = UpdateLayeredWindow(
                 hwnd,
                 screen,
                 dst,
@@ -255,8 +245,9 @@ impl Canvas {
                 0,
                 &blend,
                 ULW_ALPHA,
-            );
+            ) != 0;
             ReleaseDC(std::ptr::null_mut(), screen);
+            shown
         }
     }
 }

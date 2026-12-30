@@ -25,11 +25,18 @@ const TINTED: u32 = 1;
 const EXTRAS: u32 = 2;
 const STICKER_COLOR: Vec3 = Vec3::new(0.965, 0.965, 0.953);
 
+/// Channel order of the rendered premultiplied pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PixelOrder {
+    Rgba,
+    Bgra,
+}
+
 /// Draws a figure in a square image, as premultiplied RGBA.
 pub fn render_image(figure: &Figure, origin: Vec2, unit: f32, size: u32) -> Vec<u8> {
     let scene = pack_scene(figure, origin, unit, size as f32, size as f32);
     let mut pixels = vec![0; size as usize * size as usize * 4];
-    render_into(&scene, size, &mut pixels);
+    render_into(&scene, size, &mut pixels, PixelOrder::Rgba);
     pixels
 }
 
@@ -297,19 +304,9 @@ fn extra_cover(scene: &Scene, p: Vec2, z: f32, unit: f32, count: usize) -> f32 {
 
 // --- Marks -------------------------------------------------------------------
 
-fn tint(scene: &Scene, p: Vec2, unit: f32, count: usize) -> Vec3 {
-    let mut dist = [1.0e4f32; 16];
-    let mut depth = [-1.0e5f32; 16];
-    for i in 0..count {
-        let pr = &scene.prims[i];
-        let g = (((pr.c[3] + 0.5) as u32) >> 6) & 15;
-        let g = g as usize;
-        let d = prim_sdf(p, pr);
-        dist[g] = dist[g].min(d);
-        if d * unit < 0.6 {
-            depth[g] = depth[g].max(prim_depth(p, pr, 0.7 / unit));
-        }
-    }
+fn tint(scene: &Scene, lane: &LaneData, unit: f32) -> Vec3 {
+    let dist = lane.tint_dist;
+    let depth = lane.tint_depth;
 
     let mut near = (0usize, 0usize);
     let mut far = (1.0e5f32, 1.0e5f32);
@@ -466,31 +463,56 @@ fn over(under: Vec4, color: Vec3, alpha: f32) -> Vec4 {
 
 // --- Fragment shader ---------------------------------------------------------
 
-fn groups_at(scene: &Scene, p: Vec2, prim_count: usize) -> [f32; MAX_GROUPS] {
-    let mut d_grp = [1.0e4f32; MAX_GROUPS];
+#[derive(Clone, Copy)]
+struct LaneData {
+    d_grp: [f32; MAX_GROUPS],
+    tint_dist: [f32; 16],
+    tint_depth: [f32; 16],
+}
+
+impl LaneData {
+    fn empty() -> Self {
+        Self { d_grp: [1.0e4; MAX_GROUPS], tint_dist: [1.0e4; 16], tint_depth: [-1.0e5; 16] }
+    }
+}
+
+/// Evaluates every primitive once for a pixel, collecting both the shape-group
+/// distances and the colour-group field used by `tint`.
+fn groups_at(scene: &Scene, p: Vec2, prim_count: usize, tinted: bool) -> LaneData {
+    let mut lane = LaneData::empty();
+    let unit = scene.view[0];
     for i in 0..prim_count {
         let pr = &scene.prims[i];
         let d = prim_sdf(p, pr);
         if d > 80.0 {
             continue;
         }
-        let pid = ((((pr.c[3] + 0.5) as u32) & 15) as usize).min(MAX_GROUPS - 1);
-        d_grp[pid] = smin(d_grp[pid], d, scene.group_blend[pid][0]);
+        let tag = (pr.c[3] + 0.5) as u32;
+        let pid = ((tag & 15) as usize).min(MAX_GROUPS - 1);
+        lane.d_grp[pid] = smin(lane.d_grp[pid], d, scene.group_blend[pid][0]);
+        if tinted {
+            let g = ((tag >> 6) & 15) as usize;
+            lane.tint_dist[g] = lane.tint_dist[g].min(d);
+            if d * unit < 0.6 {
+                lane.tint_depth[g] = lane.tint_depth[g].max(prim_depth(p, pr, 0.7 / unit));
+            }
+        }
     }
-    d_grp
+    lane
 }
 
 #[allow(clippy::too_many_arguments)]
 fn shade_pixel(
     scene: &Scene,
     p: Vec2,
-    d_grp: &[f32; MAX_GROUPS],
+    lane: &LaneData,
     grads: &[Vec2; MAX_GROUPS],
     prim_count: usize,
     marks: usize,
     all: usize,
     flags: u32,
 ) -> Vec4 {
+    let d_grp = &lane.d_grp;
     let unit = scene.view[0];
     let extras = (flags & EXTRAS) != 0;
     let marks = marks.min(scene.strokes.len());
@@ -548,7 +570,7 @@ fn shade_pixel(
         if inside > 0.0 {
             let mut color = vec3(scene.fur[0], scene.fur[1], scene.fur[2]);
             if (flags & TINTED) != 0 {
-                color = tint(scene, p, unit, prim_count);
+                color = tint(scene, lane, unit);
             }
 
             for i in 0..marks {
@@ -655,12 +677,30 @@ fn shade_pixel(
 
 // --- Rasterizer --------------------------------------------------------------
 
-pub(super) fn render_into(scene: &Scene, size: u32, out: &mut [u8]) {
+pub(super) fn render_into(scene: &Scene, size: u32, out: &mut [u8], order: PixelOrder) {
+    let side = size as usize;
+    let threads = if side >= 120 {
+        std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+    } else {
+        1
+    };
+    render_with_threads(scene, size, out, order, threads);
+}
+
+fn render_with_threads(scene: &Scene, size: u32, out: &mut [u8], order: PixelOrder, threads: usize) {
+    match order {
+        PixelOrder::Rgba => render_format::<false>(scene, size, out, threads),
+        PixelOrder::Bgra => render_format::<true>(scene, size, out, threads),
+    }
+}
+
+fn render_format<const BGRA: bool>(scene: &Scene, size: u32, out: &mut [u8], threads: usize) {
     let side = size as usize;
     let total = side * side * 4;
     if out.len() != total || size == 0 {
         return;
     }
+    out.fill(0);
     let unit = scene.view[0];
     let prim_count = (scene.view[1] as usize).min(scene.prims.len());
     let marks = scene.view[2] as usize;
@@ -672,64 +712,46 @@ pub(super) fn render_into(scene: &Scene, size: u32, out: &mut [u8]) {
     let y0 = scene.bounds[1] * unit + scene.place[1];
     let y1 = scene.bounds[3] * unit + scene.place[1];
     if !(x1 > x0 && y1 > y0) {
-        out.fill(0);
         return;
     }
 
     let qrows = side.div_ceil(2);
-    let threads = if side >= 120 {
-        std::thread::available_parallelism().map_or(1, |n| n.get()).min(4)
-    } else {
-        1
-    };
-    if threads <= 1 {
-        render_band(scene, size, 0, qrows, 0, x0, x1, y0, y1, prim_count, marks, all, flags, out);
+    let threads = threads.max(1);
+    if threads == 1 {
+        render_band::<BGRA>(scene, size, 0, qrows, 0, x0, x1, y0, y1, prim_count, marks, all, flags, out);
         return;
     }
 
     let band_rows = qrows.div_ceil(threads);
-    let mut ranges = Vec::new();
+    let mut jobs: Vec<(usize, usize, usize, &mut [u8])> = Vec::new();
+    let mut rest = out;
     let mut qy = 0;
     while qy < qrows {
         let end = (qy + band_rows).min(qrows);
         let py0 = qy * 2;
         let py1 = (end * 2).min(side);
-        ranges.push((qy, end, py0, py1));
+        let len = (py1 - py0) * side * 4;
+        let (band, tail) = rest.split_at_mut(len);
+        rest = tail;
+        jobs.push((qy, end, py0, band));
         qy = end;
     }
-    let (last, rest) = ranges.split_last().expect("at least one band");
-    let mut results: Vec<(usize, Vec<u8>)> = Vec::new();
+    let last = jobs.pop().expect("at least one band");
     std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for &(qy0, qy1, py0, py1) in rest {
-            handles.push(scope.spawn(move || {
-                let mut band = vec![0u8; (py1 - py0) * side * 4];
-                render_band(scene, size, qy0, qy1, py0, x0, x1, y0, y1, prim_count, marks, all, flags, &mut band);
-                (py0, band)
-            }));
+        for (qy0, qy1, py0, band) in jobs {
+            scope.spawn(move || {
+                render_band::<BGRA>(
+                    scene, size, qy0, qy1, py0, x0, x1, y0, y1, prim_count, marks, all, flags, band,
+                );
+            });
         }
-        let &(qy0, qy1, py0, py1) = last;
-        let mut band = vec![0u8; (py1 - py0) * side * 4];
-        render_band(scene, size, qy0, qy1, py0, x0, x1, y0, y1, prim_count, marks, all, flags, &mut band);
-        results.push((py0, band));
-        for handle in handles {
-            if let Ok(done) = handle.join() {
-                results.push(done);
-            }
-        }
+        let (qy0, qy1, py0, band) = last;
+        render_band::<BGRA>(scene, size, qy0, qy1, py0, x0, x1, y0, y1, prim_count, marks, all, flags, band);
     });
-    out.fill(0);
-    let row_bytes = side * 4;
-    for (py0, band) in results {
-        let at = py0 * row_bytes;
-        if at + band.len() <= out.len() {
-            out[at..at + band.len()].copy_from_slice(&band);
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_band(
+fn render_band<const BGRA: bool>(
     scene: &Scene,
     size: u32,
     qy_start: usize,
@@ -764,15 +786,16 @@ fn render_band(
             if cx1 < x0 || cx0 > x1 {
                 continue;
             }
-            let mut dgrp = [[1.0e4f32; MAX_GROUPS]; 4];
+            let mut lanes = [LaneData::empty(); 4];
             if prim_count > 0 {
+                let tinted = (flags & TINTED) != 0;
                 for lane in 0..4 {
                     let px = qx * 2 + (lane & 1);
                     let py = qy * 2 + (lane >> 1);
                     if px < side && py < side {
                         let at = vec2(px as f32 + 0.5, py as f32 + 0.5);
                         let p = (at - place) * inv_unit;
-                        dgrp[lane] = groups_at(scene, p, prim_count);
+                        lanes[lane] = groups_at(scene, p, prim_count, tinted);
                     }
                 }
             }
@@ -793,23 +816,30 @@ fn render_band(
                 if prim_count > 0 {
                     for g in 0..MAX_GROUPS {
                         if scene.group_crease[g][0] > 0.005 {
-                            let ddx = dgrp[dy * 2 + 1][g] - dgrp[dy * 2][g];
-                            let ddy = dgrp[2 + dx][g] - dgrp[dx][g];
+                            let ddx = lanes[dy * 2 + 1].d_grp[g] - lanes[dy * 2].d_grp[g];
+                            let ddy = lanes[2 + dx].d_grp[g] - lanes[dx].d_grp[g];
                             grads[g] = vec2(ddx, ddy);
                         }
                     }
                 }
                 let at = vec2(cx, cy);
                 let p = (at - place) * inv_unit;
-                let color = shade_pixel(scene, p, &dgrp[lane], &grads, prim_count, marks, all, flags);
+                let color = shade_pixel(scene, p, &lanes[lane], &grads, prim_count, marks, all, flags);
                 let row = py - py_start;
                 let at_byte = row * row_bytes + px * 4;
                 if at_byte + 4 <= out.len() {
                     let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    out[at_byte] = to(color.x);
-                    out[at_byte + 1] = to(color.y);
-                    out[at_byte + 2] = to(color.z);
-                    out[at_byte + 3] = to(color.w);
+                    let (r, g, b, a) = (to(color.x), to(color.y), to(color.z), to(color.w));
+                    if BGRA {
+                        out[at_byte] = b;
+                        out[at_byte + 1] = g;
+                        out[at_byte + 2] = r;
+                    } else {
+                        out[at_byte] = r;
+                        out[at_byte + 1] = g;
+                        out[at_byte + 2] = b;
+                    }
+                    out[at_byte + 3] = a;
                 }
             }
         }
@@ -845,6 +875,22 @@ mod tests {
         assert_eq!(image.len(), 64 * 64 * 4);
         assert!(image.chunks_exact(4).any(|p| p[3] > 0));
         assert_eq!(&image[..4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn bgra_writes_swapped_channels() {
+        let pet = Pet::built_in("black").unwrap();
+        let cat = Cat::new(Vec2::ZERO);
+        let figure = pet.figure(&cat);
+        let size = 64;
+        let scene = pack_scene(&figure, ANCHOR * 2.0, 2.0, size as f32, size as f32);
+        let mut rgba = vec![0u8; (size * size * 4) as usize];
+        let mut bgra = vec![0u8; rgba.len()];
+        render_with_threads(&scene, size, &mut rgba, PixelOrder::Rgba, 1);
+        render_with_threads(&scene, size, &mut bgra, PixelOrder::Bgra, 4);
+        for (r, b) in rgba.chunks_exact(4).zip(bgra.chunks_exact(4)) {
+            assert_eq!((r[0], r[1], r[2], r[3]), (b[2], b[1], b[0], b[3]));
+        }
     }
 
     #[test]
