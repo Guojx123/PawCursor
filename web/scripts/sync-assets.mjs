@@ -33,8 +33,8 @@ const seedDefs = [
     file: path.join(repoDir, 'pets', 'orange', 'pet.toml'),
     builtin: true,
     createdAt: '2026-12-01T10:00:00Z',
-    descriptionZh: '经典暖橘虎斑猫，奶油色大眼睛，配有瓦楞纸箱专属窝与毛线球玩法。',
-    descriptionEn: 'Classic orange tabby with cream eyes and a cozy cardboard box nest.',
+    descriptionZh: '虎斑金渐层猫，杏金色被毛配金棕虎斑纹、绿色大眼和奶油色肚皮爪子，配有温暖纸箱窝。',
+    descriptionEn: 'Golden shaded tabby with apricot-gold coat, golden-brown stripes, green eyes and a cozy cardboard box nest.',
   },
   {
     id: 'black',
@@ -119,7 +119,7 @@ const seedDefs = [
   {
     id: 'british-shorthair',
     file: path.join(repoDir, 'examples', 'pets', 'british-shorthair', 'pet.toml'),
-    builtin: false,
+    builtin: true,
     createdAt: '2026-12-29T10:00:00Z',
     descriptionZh: '银灰色英短幼猫，橄榄金色大圆眼、柔和银灰虎斑纹、白口鼻和白爪子，圆脸圆耳爱打滚。',
     descriptionEn: 'Chubby silver-grey British Shorthair kitten with round olive-gold eyes, soft silver tabby stripes and white paws.',
@@ -127,7 +127,7 @@ const seedDefs = [
   {
     id: 'brown-teddy',
     file: path.join(repoDir, 'examples', 'pets', 'brown-teddy', 'pet.toml'),
-    builtin: false,
+    builtin: true,
     createdAt: '2026-12-29T11:00:00Z',
     descriptionZh: '焦糖棕卷毛立耳泰迪小狗，圆滚滚黑亮大眼、奶油色口鼻和粉色小舌头，会吐舌作揖、追尾巴转圈。',
     descriptionEn: 'Curly-coated caramel-brown upright-eared teddy poodle with dark glossy eyes, pink tongue and a happy wag.',

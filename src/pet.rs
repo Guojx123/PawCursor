@@ -17,8 +17,12 @@ use std::{collections::BTreeMap, fmt, fs, path::Path, sync::Arc};
 
 pub const FORMAT: u32 = 2;
 /// The pets that are always there, in the format of any other.
-pub const BUILT_IN: [(&str, &str); 2] =
-    [("black", include_str!("../pets/black/pet.toml")), ("orange", include_str!("../pets/orange/pet.toml"))];
+pub const BUILT_IN: [(&str, &str); 4] = [
+    ("black", include_str!("../pets/black/pet.toml")),
+    ("orange", include_str!("../pets/orange/pet.toml")),
+    ("british-shorthair", include_str!("../examples/pets/british-shorthair/pet.toml")),
+    ("brown-teddy", include_str!("../examples/pets/brown-teddy/pet.toml")),
+];
 
 pub const RIG_FILE: &str = "pet.toml";
 

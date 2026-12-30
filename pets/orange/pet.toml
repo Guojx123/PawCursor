@@ -1,19 +1,58 @@
 format = 1
-name = "橘猫"
-description = "Orange tabby with cream eyes."
+name = "虎斑金渐层"
+description = "Golden shaded tabby with apricot-gold coat, golden-brown stripes, green eyes and a plush chubby build."
 
 [colors]
-fur = "#EE8E35"
-line = "#B4520F"
-stripe = "#C55F14"
-eye = "#FFF3D6"
-lid = "#4A1F06"
-pupil = "#1D0D04"
-mouth = "#6B1420"
+fur = "#E6B566"
+head = "#EABD72"
+body = "#DFA95A"
+front_legs = "#E9BF7C"
+back_legs = "#DCA455"
+ears = "#C8904A"
+paws = "#F5E3C2"
+tail = "#D59C4A"
+tail_tip = "#8D5B28"
+belly = "#F3DFB8"
+stripe = "#A86B27"
+line = "#5F3B1C"
+eye = "#A8C77B"
+pupil = "#17110A"
+lid = "#4B3018"
+mouth = "#C77C74"
+ear_inner = "#EAC9A5"
+
+[shape]
+head_width = 1.08
+head_height = 1.26
+head_depth = 1.05
+hips = 1.09
+belly = 1.1
+chest = 1.1
+leg_length = 0.82
+leg_width = 1.32
+
+[ears]
+shape = "round"
+length = 0.88
+width = 1.18
+
+[tail]
+length = 0.7
+radius = [5.6, 5.4, 5.0]
+
+[eyes]
+size = 1.28
+spread = 1.08
+up = 1
+
+[mouth]
+size = 0.85
+forward = 11
+up = -3
 
 [nest]
 style = "box"
-outer = "#D4A572"
-inner = "#F5EBDC"
-accent = "#9E6C3B"
+outer = "#C99C63"
+inner = "#F6E6C8"
+accent = "#B0762E"
 badge = "paw"

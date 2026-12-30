@@ -2846,6 +2846,10 @@ mod tests {
             if !path.is_dir() {
                 continue;
             }
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            if BUILT_IN.iter().any(|(id, _)| *id == name) {
+                continue;
+            }
             let pet = Pet::open(&path).unwrap_or_else(|e| panic!("{e}"));
             assert_all_valid(rig(&pet), &pet.manner);
         }

@@ -7,7 +7,7 @@
 
 一只代替鼠标箭头的小猫，支持 macOS、Windows 10/11 和 Linux（X11 / Xorg）；另提供 Windows 7/8/8.1 兼容版（见「Windows 7 兼容版」）。目前是原型。
 
-- 内置黑猫和橘猫，大小可调；也可以安装自己做的宠物（见下）。
+- 内置黑猫、虎斑金渐层（`orange`）、灰色英短和立耳泰迪，大小可调；也可以安装自己做的宠物（见下）。
 - 只代替箭头。文本、手形、缩放等光标保持系统原样。
 - 小圆点标出准确的点击位置，猫站在它旁边，不会挡住它。
 - 退出或崩溃后，系统箭头会自动恢复。
@@ -48,7 +48,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 
 宠物是一个只含纯数据 `pet.toml` 的文件夹，没有代码。统一采用 **2.5D 程序化 SDF 骨骼动画引擎**（240Hz 关节弹簧 + 数据驱动 12 组 SDF 着色器），支持多种骨骼形态：
 
-- **`quadruped`（四足，`format = 1` 或 `2`）**：猫、狗、狐狸、兔子等四足动物。内置黑猫和橘猫也是这种格式。
+- **`quadruped`（四足，`format = 1` 或 `2`）**：猫、狗、狐狸、兔子等四足动物。内置的黑猫、虎斑金渐层、灰色英短和立耳泰迪也是这种格式。
 - **`biped`（双足，`format = 2`）**：企鹅、小恐龙、Q 版角色等直立形态，带双足步态与双臂/双鳍交互。
 - **`avian`（羽翼，`format = 2`）**：小鸟、猫头鹰、小龙等飞行形态，带 3D 振翅、动态喙与扇形尾羽，快移时展翅飞翔。
 - **`blob`（软体，`format = 2`）**：史莱姆、团子、幽灵等零腿软体，带强弹性挤压拉伸弹跳与惯性晃动。
@@ -65,7 +65,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 
 托盘图标的「宠物」菜单里可以切换宠物、打开宠物文件夹、复制 AI 提示词、导出 AI 技能。
 
-`examples/pets/` 有多只不同骨骼形态的示例宠物：`shiba`（柴犬）、`rabbit`（小白兔）、`lihua-classic`（经典棕狸）、`lihua-socks`（白手套狸花）、`lihua-silver`（冷调银狸）、`british-shorthair`（灰色英短）、`brown-teddy`（立耳泰迪），以及 `format = 2` 多形态示例 `penguin`（双足小企鹅）、`bluebird`（羽翼小蓝鸟）和 `slime`（软体果冻史莱姆）。试一下：
+`examples/pets/` 有多只不同骨骼形态的示例宠物：`shiba`（柴犬）、`rabbit`（小白兔）、`lihua-classic`（经典棕狸）、`lihua-socks`（白手套狸花）、`lihua-silver`（冷调银狸），以及 `format = 2` 多形态示例 `penguin`（双足小企鹅）、`bluebird`（羽翼小蓝鸟）和 `slime`（软体果冻史莱姆）；其中 `british-shorthair`（灰色英短）和 `brown-teddy`（立耳泰迪）已内置到程序中。试一下：
 
 ```sh
 ./target/release/cat-cursor --check examples/pets/shiba
@@ -102,7 +102,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 | 选项 | 作用 |
 |---|---|
 | `--size N` | 大小，百分比，40 到 300 |
-| `--cat PET` | 用哪只宠物：`black`、`orange` 或已安装宠物的 id |
+| `--cat PET` | 用哪只宠物：`black`、`orange`（虎斑金渐层）或已安装宠物的 id |
 | `--follow` | 保留箭头，猫跟在后面 |
 | `--roam` | 桌面玩耍模式：不跟随鼠标，常驻桌面自己玩耍（本次运行生效） |
 | `--demo` | 猫跟随模拟的指针，不影响真实光标，退出时报告帧间隔 |
@@ -138,7 +138,7 @@ macOS、Windows 和 Linux（PipeWire / PulseAudio）会读取默认输出设备�
 | `src/pets.rs`、`src/skill.rs`、`src/cli.rs` | 宠物库和热更新、内嵌的 AI 技能、命令行工具 |
 | `skills/cat-cursor-pet/SKILL.md` | 给 AI 的提示词/技能，也是宠物格式的完整说明 |
 | `pets/black/pet.toml`、`pets/orange/pet.toml` | 内置猫，用和插件完全相同的格式写成 |
-| `examples/pets/` | 示例宠物（柴犬、小白兔、经典棕狸、白手套狸花、冷调银狸、灰色英短、立耳泰迪等） |
+| `examples/pets/` | 示例宠物（柴犬、小白兔、经典棕狸、白手套狸花、冷调银狸等；灰色英短、立耳泰迪同时内置） |
 
 ## 检查与打包
 

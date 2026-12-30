@@ -176,11 +176,13 @@ mod tests {
         let list = Watch::new(Some(folder.0.clone())).entries();
         assert_eq!(list, [
             entry("black", Some("黑猫")),
-            entry("orange", Some("橘猫")),
+            entry("orange", Some("虎斑金渐层")),
+            entry("british-shorthair", Some("灰色英短")),
+            entry("brown-teddy", Some("立耳泰迪")),
             entry("broken", None),
             entry("tiger", Some("Tiger")),
         ]);
-        assert_eq!(Watch::new(None).entries().len(), 2);
+        assert_eq!(Watch::new(None).entries().len(), 4);
     }
 
     #[test]
@@ -195,11 +197,11 @@ mod tests {
         };
         assert!(look().is_none());
         folder.write("fox", "Fox");
-        assert_eq!(look().map(|c| (c.changed, c.entries.len())), Some((vec!["fox".into()], 4)));
+        assert_eq!(look().map(|c| (c.changed, c.entries.len())), Some((vec!["fox".into()], 6)));
         folder.write("tiger", "Old Tiger");
         assert_eq!(look().map(|c| c.changed), Some(vec!["tiger".into()]));
         fs::remove_dir_all(folder.0.join("fox")).expect("it was there");
-        assert_eq!(look().map(|c| (c.changed, c.entries.len())), Some((vec![], 3)));
+        assert_eq!(look().map(|c| (c.changed, c.entries.len())), Some((vec![], 5)));
         assert!(look().is_none());
     }
 

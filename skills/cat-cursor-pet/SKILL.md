@@ -33,7 +33,7 @@ PawCursor 让桌面角色跟随指针，回应点击、滚动、摇晃、停留�
 
 ## 二、流程
 
-1. **建工作副本。** 文件夹名就是 id，推荐 `red-panda`、`penguin` 这类名字。长度 1 到 40 个字符，不能以点开头、首尾有空白或含控制字符。`black` 和 `orange` 已被占用。文件夹内放 `pet.toml`（UTF-8，最大 256 KiB）。
+1. **建工作副本。** 文件夹名就是 id，推荐 `red-panda`、`penguin` 这类名字。长度 1 到 40 个字符，不能以点开头、首尾有空白或含控制字符。`black`、`orange`、`british-shorthair` 和 `brown-teddy` 已被占用。文件夹内放 `pet.toml`（UTF-8，最大 256 KiB）。
 2. **试做。** 先挑最合适的 `morphology`，再调外形、配色、专属部件与核心动作。对能靠观察判断的选择，保持外形、触发和视角一致，试不同的动作或节奏，比较后再定。
 3. **校验。** 运行 `cat-cursor --check 文件夹`，按报错修正。通过只代表数据可加载。查看 warning，特别是闲置动作的等待范围。用 `cat-cursor --simulate 文件夹 idle` 检查真实调度时间线，也可选 `rapid-click`、`drag`、`sleep-cycle`、`nest`，或用 `interactions` 检查右键、中键、长按、滚轮、加载、音量、急转和摇晃。最长模拟 180 秒。它模拟输入，不安装、不移动系统指针。
 4. **预览。** 运行 `cat-cursor --preview 文件夹 out.png` 并打开图片。看窝用 `cat-cursor --preview 文件夹 nest.png nest`。第七节的狐狸可用 `cat-cursor --preview 文件夹 click.png right_click` 查看分镜。触发名只选第一项，同名的非步态动作按整个文件中 `[[actions]]` 的序号单独看，从 1 开始，如 `cat-cursor --preview 文件夹 variant.png 2`。没有自定义 `volume` 时，末尾传 `volume` 可看内置音量反馈。
