@@ -90,6 +90,12 @@ pub use linux::*;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 compile_error!("the cat lives on Windows, macOS, and Linux only");
 
+/// Single-instance protection is Windows-only; other platforms allow another copy.
+#[cfg(not(windows))]
+pub fn single_instance() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

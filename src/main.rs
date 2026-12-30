@@ -39,6 +39,10 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let options = app::Options::from_args(args.iter().cloned())?;
+    // Demo and timed runs may overlap with the normal pet instance.
+    if !options.demo && options.seconds.is_none() && !platform::single_instance() {
+        return Ok(());
+    }
     let mut builder = EventLoop::<()>::with_user_event();
     platform::prepare(&mut builder);
     let event_loop = builder.build()?;

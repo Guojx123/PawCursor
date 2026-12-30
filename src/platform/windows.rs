@@ -17,8 +17,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT,
-        S_OK, WPARAM,
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HWND,
+        INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM,
     },
     Graphics::Gdi::{
         CreateBitmap, DeleteObject, GetDC, GetDeviceCaps, GetMonitorInfoW, HMONITOR, LOGPIXELSX,
@@ -33,7 +33,9 @@ use windows_sys::Win32::{
         HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
         RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     },
-    System::Threading::{CREATE_NO_WINDOW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    System::Threading::{
+        CREATE_NO_WINDOW, CreateMutexW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    },
     UI::{
         Input::{
             GetRawInputData, HRAWINPUT,
@@ -70,6 +72,28 @@ use winit::{
 pub const POINT_IS_CURSOR: bool = true;
 
 const GUARD: &str = "--guard";
+
+/// Keeps one GUI instance per Windows session. The named mutex lives until the
+/// process exits; CLI commands and the `--guard` helper do not call this.
+pub fn single_instance() -> bool {
+    static ACQUIRED: OnceLock<bool> = OnceLock::new();
+    *ACQUIRED.get_or_init(|| {
+        // SAFETY: the name is a static NUL-terminated UTF-16 string and the
+        // returned handle is kept open for the lifetime of the process.
+        unsafe {
+            let handle = CreateMutexW(null(), 0, windows_sys::w!("Local\\PawCursor"));
+            if handle.is_null() {
+                return true;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(handle);
+                false
+            } else {
+                true
+            }
+        }
+    })
+}
 
 /// Loads the user's own cursors again, whatever replaced them.
 fn restore() {
